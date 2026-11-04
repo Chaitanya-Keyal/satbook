@@ -402,6 +402,29 @@ describe('getFxToInrAt', () => {
     expect(callsTo('2025-06-15.currency-api.pages.dev')).toBe(1);
   });
 
+  test('a dead historical endpoint is paused; /latest is not', async () => {
+    fail('frankfurter.dev/v1/2', 522);
+    route('frankfurter.dev/v1/latest', () => json({ rates: { INR: 87.2 } }));
+    route('cdn.jsdelivr.net/npm/@fawazahmed0', () => json({ usd: { inr: 85.3 } }));
+    await rates.getFxToInrAt('USD', sundayTs);
+    expect(callsTo('frankfurter.dev/v1/2')).toBe(2);
+    const r = await rates.getFxToInrAt('USD', sundayTs - 7 * DAY);
+    expect(r).toMatchObject({ rate: 85.3, source: 'fawaz' });
+    expect(callsTo('frankfurter.dev/v1/2')).toBe(2); // paused: straight to fawaz
+    expect((await rates.getFxToInrAt('USD', now()))?.rate).toBe(87.2);
+  });
+
+  test('a 4xx does not pause the endpoint', async () => {
+    let n = 0;
+    route('frankfurter.dev/v1/2', () =>
+      ++n === 1 ? json({}, 404) : json({ rates: { INR: 85.5 } })
+    );
+    route('cdn.jsdelivr.net/npm/@fawazahmed0', () => json({}, 404));
+    route('currency-api.pages.dev', () => json({}, 404));
+    await rates.getFxToInrAt('USD', sundayTs);
+    expect((await rates.getFxToInrAt('USD', sundayTs - 7 * DAY))?.rate).toBe(85.5);
+  });
+
   test('fawaz NOT attempted before its 2024-03-02 floor → null', async () => {
     const oldTs = Math.floor(Date.UTC(2023, 4, 14, 12) / 1000);
     fail('frankfurter.dev', 522);
@@ -429,7 +452,7 @@ describe('daily series', () => {
     routeFx();
 
     const r = await rates.ensureDailySeries(fromTs);
-    expect(r).toEqual({ backfilling: false });
+    expect(r).toEqual({ backfilling: false, failed: false });
 
     const closes = rates.getDailyCloses(fromTs, now());
     expect(closes.size).toBe(5); // today's candle was not persisted
@@ -447,7 +470,7 @@ describe('daily series', () => {
       json({ base: 'USD', rates: { [utc(yesterday - DAY)]: { INR: 90 } } })
     );
     const r = await rates.ensureDailySeries(fromTs);
-    expect(r).toEqual({ backfilling: false });
+    expect(r).toEqual({ backfilling: false, failed: false });
     const closes = rates.getDailyCloses(fromTs, now());
     expect(closes.get(utc(yesterday))).toBeCloseTo(51_000 * 90); // carried forward
   });
@@ -455,14 +478,14 @@ describe('daily series', () => {
   test('price fetch failure → backfilling: true, no throw', async () => {
     fail('api.binance.com');
     const r = await rates.ensureDailySeries(now() - 5 * DAY);
-    expect(r).toEqual({ backfilling: true });
+    expect(r).toEqual({ backfilling: true, failed: true });
   });
 
   test('FX fetch failure → backfilling: true, nothing persisted', async () => {
     route('interval=1d', () => json([kline(floorDay(now()) - DAY, 50_000)]));
     fail('frankfurter.dev');
     const r = await rates.ensureDailySeries(now() - 5 * DAY);
-    expect(r).toEqual({ backfilling: true });
+    expect(r).toEqual({ backfilling: true, failed: true });
     expect(db.select().from(schema.priceCandles).all()).toHaveLength(0);
   });
 
@@ -470,7 +493,61 @@ describe('daily series', () => {
     const yesterday = floorDay(now()) - DAY;
     insertCandle('1d', yesterday, 4100000);
     const r = await rates.ensureDailySeries(yesterday + 3600);
-    expect(r).toEqual({ backfilling: false });
+    expect(r).toEqual({ backfilling: false, failed: false });
+    expect(calls.length).toBe(0);
+  });
+  test('range FX down → a short gap is filled day by day from fawaz', async () => {
+    const yesterday = floorDay(now()) - DAY;
+    route('interval=1d', () => json([kline(yesterday, 50_000)]));
+    fail('frankfurter.dev', 522);
+    route('cdn.jsdelivr.net/npm/@fawazahmed0', () => json({ usd: { inr: 88 } }));
+    const r = await rates.ensureDailySeries(yesterday + 3600);
+    expect(r).toEqual({ backfilling: false, failed: false });
+    expect(rates.getDailyCloses(yesterday, now()).get(utc(yesterday))).toBeCloseTo(50_000 * 88);
+    // The range call failed twice and paused frankfurter's historical lookups,
+    // so the per-day lookup went straight to fawaz.
+    expect(callsTo('frankfurter.dev')).toBe(2);
+  });
+
+  test('a long gap is not filled day by day', async () => {
+    const yesterday = floorDay(now()) - DAY;
+    route('interval=1d', () => json([kline(yesterday, 50_000)]));
+    fail('frankfurter.dev', 522);
+    const r = await rates.ensureDailySeries(yesterday - 30 * DAY);
+    expect(r).toEqual({ backfilling: true, failed: true });
+    expect(callsTo('fawazahmed0') + callsTo('currency-api')).toBe(0);
+  });
+});
+
+describe('background backfill', () => {
+  test('answers at once, fills in the background, then reports done', async () => {
+    const yesterday = floorDay(now()) - DAY;
+    route('interval=1d', () => json([kline(yesterday, 50_000)]));
+    routeFx();
+    expect(rates.backfillDailySeries(yesterday + 3600)).toEqual({ backfilling: true });
+    expect(rates.getDailyCloses(yesterday, now()).size).toBe(0); // not waited for
+    await rates._backfillSettled();
+    expect(rates.getDailyCloses(yesterday, now()).get(utc(yesterday))).toBeCloseTo(50_000 * FX);
+    expect(rates.backfillDailySeries(yesterday + 3600)).toEqual({ backfilling: false });
+  });
+
+  test('a second call while one runs does not start another', async () => {
+    const yesterday = floorDay(now()) - DAY;
+    route('interval=1d', () => json([kline(yesterday, 50_000)]));
+    routeFx();
+    rates.backfillDailySeries(yesterday + 3600);
+    expect(rates.backfillDailySeries(yesterday + 3600)).toEqual({ backfilling: true });
+    await rates._backfillSettled();
+    expect(callsTo('interval=1d')).toBe(1);
+  });
+
+  test('after a failed run it pauses instead of retrying on every request', async () => {
+    const yesterday = floorDay(now()) - DAY;
+    fail('api.binance.com');
+    expect(rates.backfillDailySeries(yesterday + 3600)).toEqual({ backfilling: true });
+    await rates._backfillSettled();
+    calls = [];
+    expect(rates.backfillDailySeries(yesterday + 3600)).toEqual({ backfilling: false });
     expect(calls.length).toBe(0);
   });
 });

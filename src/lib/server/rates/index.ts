@@ -9,6 +9,7 @@
 import type { RateSource } from '../../types';
 import { utcDateString } from '../../utils/time';
 import * as cache from './cache';
+import { _resetPauses, pause, paused, resume } from './cooldown';
 import * as binance from './providers/binance';
 import * as coinbase from './providers/coinbase';
 import * as coingecko from './providers/coingecko';
@@ -221,18 +222,27 @@ export async function getFxToInrAt(
 
 const MAX_CHUNKS_PER_CALL = 3;
 const MAX_DAYS_PER_CHUNK = 1000;
+/** Gaps up to this long are filled day by day when the range FX call fails. */
+const MAX_FX_FALLBACK_DAYS = 14;
+const BACKFILL = 'daily price backfill';
 
-export async function ensureDailySeries(fromTs: number): Promise<{ backfilling: boolean }> {
+/**
+ * Fetches missing daily closes. `failed` means a provider gave nothing (try
+ * again later); `backfilling` alone means there is more to fetch right away.
+ */
+export async function ensureDailySeries(
+  fromTs: number
+): Promise<{ backfilling: boolean; failed: boolean }> {
   const now = cache.nowSec();
   const firstDay = Math.floor(fromTs / DAY) * DAY;
   const lastDay = Math.floor(now / DAY) * DAY - DAY; // yesterday = last fully-elapsed day
-  if (firstDay > lastDay) return { backfilling: false };
+  if (firstDay > lastDay) return { backfilling: false, failed: false };
 
   let remaining = missingDays(firstDay, lastDay);
-  if (remaining.length === 0) return { backfilling: false };
+  if (remaining.length === 0) return { backfilling: false, failed: false };
 
-  // Cap this call's work so the API route stays fast; leftover work just
-  // reports backfilling: true and the next request continues.
+  // Cap this call's work; leftover work reports backfilling: true and the next
+  // run continues.
   let failed = false;
   for (let i = 0; i < MAX_CHUNKS_PER_CALL && remaining.length > 0; i++) {
     const chunk = remaining.slice(0, MAX_DAYS_PER_CHUNK);
@@ -246,31 +256,14 @@ export async function ensureDailySeries(fromTs: number): Promise<{ backfilling: 
       failed = true;
       break;
     }
-    // One FX call covers the whole span; ECB publishes business days only,
-    // so weekends and holidays carry the previous close forward.
-    const fxByDate = await frankfurter.fetchFxRangeToInr(
-      'USD',
-      utcDateString(chunk[0] - 7 * DAY),
-      utcDateString(chunk[chunk.length - 1])
-    );
-    if (fxByDate == null) {
+    const fxOn = await usdInrForDays(chunk);
+    if (fxOn == null) {
       failed = true;
       break;
     }
-    const fxDates = [...fxByDate.keys()].sort();
     const inrCandles: { periodStart: number; close: number }[] = [];
     for (const c of candles) {
-      const date = utcDateString(c.periodStart);
-      let fx = fxByDate.get(date);
-      if (fx == null) {
-        // forward-fill: the most recent business day at or before `date`
-        let prev: string | undefined;
-        for (const d of fxDates) {
-          if (d <= date) prev = d;
-          else break;
-        }
-        fx = prev == null ? undefined : fxByDate.get(prev);
-      }
+      const fx = fxOn(utcDateString(c.periodStart));
       if (fx != null) inrCandles.push({ periodStart: c.periodStart, close: c.close * fx });
     }
     if (inrCandles.length === 0) {
@@ -280,7 +273,73 @@ export async function ensureDailySeries(fromTs: number): Promise<{ backfilling: 
     cache.persistElapsedCandles('1d', 'binance', inrCandles, now);
   }
 
-  return { backfilling: failed || missingDays(firstDay, lastDay).length > 0 };
+  return { backfilling: failed || missingDays(firstDay, lastDay).length > 0, failed };
+}
+
+/**
+ * INR per USD for each of `days` (period starts). One range call normally; if
+ * that endpoint is down and the gap is short, the per-day lookup instead
+ * (cache, then frankfurter, then fawaz).
+ */
+async function usdInrForDays(
+  days: number[]
+): Promise<((date: string) => number | undefined) | null> {
+  // ECB publishes business days only, so start a week early: weekends and
+  // holidays carry the previous close forward.
+  const fxByDate = await frankfurter.fetchFxRangeToInr(
+    'USD',
+    utcDateString(days[0] - 7 * DAY),
+    utcDateString(days[days.length - 1])
+  );
+  if (fxByDate != null) {
+    const fxDates = [...fxByDate.keys()].sort();
+    return (date) => {
+      let prev: string | undefined;
+      for (const d of fxDates) {
+        if (d <= date) prev = d;
+        else break;
+      }
+      return prev == null ? undefined : fxByDate.get(prev);
+    };
+  }
+  if (days.length > MAX_FX_FALLBACK_DAYS) return null;
+  const byDate = new Map<string, number>();
+  for (const day of days) {
+    const fx = await getFxToInrAt('USD', day);
+    if (fx != null) byDate.set(utcDateString(day), fx.rate);
+  }
+  return byDate.size > 0 ? (date) => byDate.get(date) : null;
+}
+
+let backfillRun: Promise<void> | null = null;
+
+/**
+ * Starts fetching missing daily closes in the background and says whether a
+ * caller should poll for more. Never waits on a provider. After a failed run
+ * it stays quiet for a while, so the chart shows the gap instead of waiting.
+ */
+export function backfillDailySeries(fromTs: number): { backfilling: boolean } {
+  if (backfillRun) return { backfilling: true };
+  const firstDay = Math.floor(fromTs / DAY) * DAY;
+  const lastDay = Math.floor(cache.nowSec() / DAY) * DAY - DAY;
+  if (firstDay > lastDay || missingDays(firstDay, lastDay).length === 0)
+    return { backfilling: false };
+  if (paused(BACKFILL)) return { backfilling: false };
+  backfillRun = ensureDailySeries(fromTs)
+    .then((r) => {
+      if (r.failed) pause(BACKFILL, 'no price or FX data');
+      else resume(BACKFILL);
+    })
+    .catch((e) => pause(BACKFILL, e instanceof Error ? e.message : String(e)))
+    .finally(() => {
+      backfillRun = null;
+    });
+  return { backfilling: true };
+}
+
+/** Test hook: resolves once the background backfill (if any) has finished. */
+export function _backfillSettled(): Promise<void> {
+  return backfillRun ?? Promise.resolve();
 }
 
 function missingDays(firstDay: number, lastDay: number): number[] {
@@ -304,4 +363,6 @@ export function getDailyCloses(fromTs: number, toTs: number): Map<string, number
 /** Test hook: clears in-memory (non-SQLite) caches. */
 export function _resetMemoryCaches(): void {
   fxLatestCache.clear();
+  _resetPauses();
+  backfillRun = null;
 }

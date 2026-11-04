@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { getLedger } from '$lib/server/ledger';
-import { ensureDailySeries, getDailyCloses } from '$lib/server/rates';
+import { backfillDailySeries, getDailyCloses } from '$lib/server/rates';
 import { getLiveRow, nowSec } from '$lib/server/rates/cache';
 import type { ChartPayload, ChartPoint } from '$lib/types';
 import { mulDivRound, SATS_PER_BTC } from '$lib/utils/money';
@@ -9,12 +9,14 @@ import type { RequestHandler } from './$types';
 
 const DAY = 86400;
 
-export const GET: RequestHandler = async () => {
+export const GET: RequestHandler = () => {
   const ledger = getLedger(); // (ts, seq, id) ascending — first row is the earliest
   if (ledger.length === 0) return json({ points: [], backfilling: false } satisfies ChartPayload);
 
   const firstTs = ledger[0].ts;
-  const { backfilling } = await ensureDailySeries(firstTs);
+  // Serve what is cached now; missing days are fetched in the background and
+  // the chart polls while `backfilling`.
+  const { backfilling } = backfillDailySeries(firstTs);
 
   const now = nowSec();
   const closes = getDailyCloses(firstTs, now);
