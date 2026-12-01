@@ -11,9 +11,10 @@ export function paused(name: string): boolean {
 }
 
 /** Starts (or extends) the pause, logging once per outage. */
-export function pause(name: string, why: string): void {
-  if (!paused(name)) console.warn(`rates: ${name} failed (${why}); retrying in 30 min`);
-  until.set(name, nowSec() + PAUSE_SEC);
+export function pause(name: string, why: string, seconds = PAUSE_SEC): void {
+  if (!paused(name))
+    console.warn(`rates: ${name} failed (${why}); retrying in ${Math.round(seconds / 60)} min`);
+  until.set(name, nowSec() + seconds);
 }
 
 export function resume(name: string): void {

@@ -50,7 +50,7 @@
   async function refresh() {
     refreshing = true;
     try {
-      const res = await fetch('/api/price');
+      const res = await fetch('/api/price?market=global');
       if (res.ok) {
         price = (await res.json()) as LivePricePayload;
         if (!ratesTouched) useLiveRates();

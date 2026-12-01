@@ -14,6 +14,7 @@
   import Wallet from '@lucide/svelte/icons/wallet';
   import Zap from '@lucide/svelte/icons/zap';
   import favicon from '$lib/assets/favicon.svg';
+  import { market, setMarketValue, toggleMarket } from '$lib/stores/market.svelte';
   import { setUnitValue, toggleUnit, unit } from '$lib/stores/unit.svelte';
   import type { LivePricePayload } from '$lib/types';
   import { formatUsd, formatUsdCompact } from '$lib/utils/display';
@@ -28,6 +29,8 @@
   // deliberately non-reactive: later flips are client-driven via setUnitValue.
   // svelte-ignore state_referenced_locally
   unit.value = data.unit;
+  // svelte-ignore state_referenced_locally
+  market.value = data.market;
 
   const isLogin = $derived(page.url.pathname === '/login');
   const pathname = $derived(page.url.pathname);
@@ -70,6 +73,16 @@
       clearInterval(tick);
       document.removeEventListener('visibilitychange', onVis);
     };
+  });
+
+  // Switching market reloads the layout data once the choice is saved; the
+  // ticker follows then, so it never shows the old market's price.
+  // svelte-ignore state_referenced_locally
+  let tickerMarket = data.market;
+  $effect(() => {
+    if (data.market === tickerMarket || isLogin) return;
+    tickerMarket = data.market;
+    void fetchPrice();
   });
 
   const priceAge = $derived(price ? Math.max(0, now - price.fetchedAt) : null);
@@ -153,6 +166,10 @@
       case 'u':
         e.preventDefault();
         toggleUnit();
+        break;
+      case 'm':
+        e.preventDefault();
+        toggleMarket();
         break;
       case '?':
         e.preventDefault();
@@ -238,6 +255,7 @@
     ...(data.lightning ? ([['g l', 'Go to Lightning']] as [string, string][]) : []),
     ['g c', 'Go to converter'],
     ['u', 'Flip sats / BTC'],
+    ['m', 'Flip global / Indian market price'],
     ['/', 'Search ledger (on /tx)'],
     ['?', 'This cheatsheet'],
     ['esc', 'Close / cancel']
@@ -253,10 +271,19 @@
       type="button"
       class="flex min-w-0 items-center gap-2 rounded-md px-1 py-0.5 num text-xs transition-colors duration-100 hover:text-text"
       onclick={fetchPrice}
-      title="Source: {price.source}"
-      aria-label="live BTC price — click to refresh"
+      title="{price.market === 'india'
+        ? 'Indian market'
+        : 'Global market'} · source: {price.source}"
+      aria-label="live BTC price, {price.market === 'india'
+        ? 'Indian'
+        : 'global'} market — click to refresh"
     >
       <span class="size-1.5 shrink-0 rounded-full {DOT[priceStatus]}" aria-hidden="true"></span>
+      {#if price.market === 'india'}
+        <span class="shrink-0 rounded-[3px] border border-border px-1 text-[10px] text-muted"
+          >IN</span
+        >
+      {/if}
       <span class="truncate sm:hidden">
         {formatInrCompact(Math.round(price.btcInr * 100))} · {formatUsdCompact(price.btcUsd)}
       </span>
@@ -336,6 +363,28 @@
       >
         {@render ticker()}
         <div class="flex shrink-0 items-center gap-2">
+          <div
+            class="flex rounded-md border border-border p-0.5"
+            role="group"
+            aria-label="price market"
+          >
+            {#each [['global', 'Global', 'GL'], ['india', 'India', 'IN']] as const as [value, label, short] (value)}
+              <button
+                type="button"
+                class="rounded-[4px] px-2 py-0.5 num text-[11px] transition-colors duration-100 {market.value ===
+                value
+                  ? 'bg-surface-2 text-text'
+                  : 'text-muted hover:text-text'}"
+                aria-pressed={market.value === value}
+                title={value === 'india'
+                  ? 'Value the portfolio at the Indian-exchange price (display only)'
+                  : 'Value the portfolio at the global price'}
+                onclick={() => setMarketValue(value)}
+              >
+                <span class="sm:hidden">{short}</span><span class="hidden sm:inline">{label}</span>
+              </button>
+            {/each}
+          </div>
           <div
             class="hidden rounded-md border border-border p-0.5 sm:flex"
             role="group"

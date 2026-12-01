@@ -12,7 +12,8 @@ import { describeError } from '$lib/server/lightning/http';
 import { phoenixd } from '$lib/server/lightning/phoenixd';
 import { pendingCount } from '$lib/server/lightning/review';
 import { lastSync, syncLightning } from '$lib/server/lightning/sync';
-import { getLivePrice } from '$lib/server/rates';
+import { getMarketPrice } from '$lib/server/rates/india';
+import { getMarket } from '$lib/server/settings';
 import { renderSVG } from 'uqr';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -27,7 +28,7 @@ export const load: PageServerLoad = async () => {
 
   let btcInr: number | null = null;
   try {
-    btcInr = (await getLivePrice()).btcInr;
+    btcInr = (await getMarketPrice(getMarket())).btcInr;
   } catch {
     btcInr = null;
   }

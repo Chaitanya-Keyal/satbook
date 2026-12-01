@@ -169,7 +169,7 @@
   <!-- Current value -->
   <Tile
     class="col-span-1 lg:col-span-3"
-    label="current value"
+    label={data.market === 'india' ? 'current value · indian market' : 'current value'}
     value={valueMinor != null ? formatInr(valueMinor) : EM}
     valueTitle={valueMinor != null ? formatInrExact(valueMinor) : undefined}
     stale={priceStale}
@@ -187,7 +187,7 @@
   <!-- Unrealized P/L -->
   <Tile
     class="col-span-1 lg:col-span-3"
-    label="unrealized p/l"
+    label={data.market === 'india' ? 'unrealized p/l · indian market' : 'unrealized p/l'}
     value={plValue}
     valueTitle={plMinor != null ? formatInrExact(plMinor, { explicitPlus: true }) : undefined}
     valueClass={plMinor == null ? '' : plMinor >= 0 ? 'text-gain' : 'text-loss'}
@@ -272,7 +272,7 @@
 
   <!-- Chart (8 cols) -->
   <div class="col-span-2 lg:col-span-8">
-    <PortfolioChart />
+    <PortfolioChart market={data.market} />
   </div>
 
   <!-- Recent activity (4 cols) -->

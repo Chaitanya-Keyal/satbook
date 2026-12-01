@@ -15,6 +15,7 @@ export const load: PageServerLoad = async () => {
     .map((w) => ({ id: w.id, name: w.name, kind: w.kind, layer: w.layer }));
 
   // Seed for the triad's initial rate prefill — decoration, never blocking.
+  // Always the global price: the Indian-market view never values an entry.
   let live: { btcInr: number; btcUsd: number } | null = null;
   try {
     const p = await getLivePrice();
