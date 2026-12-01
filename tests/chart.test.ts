@@ -40,10 +40,19 @@ describe('niceYDomain', () => {
     expect(s.lo).toBe(0);
     expect(s.hi).toBeGreaterThanOrEqual(6_20_000_00);
     expect(s.ticks[0]).toBe(s.lo);
-    expect(s.ticks[s.ticks.length - 1]).toBe(s.hi);
     expect(s.ticks.length).toBeGreaterThanOrEqual(3);
     expect(s.ticks.length).toBeLessThanOrEqual(7);
-    for (const t of s.ticks) expect(t % s.step).toBe(0);
+    for (const t of s.ticks) {
+      expect(t % s.step).toBe(0);
+      expect(t).toBeLessThanOrEqual(s.hi);
+    }
+  });
+
+  test('the top hugs the data instead of rounding up a whole step', () => {
+    // A peak just past a gridline must not push the top up to the next one.
+    const s = niceYDomain(0, 6_10_000_00);
+    expect(s.hi).toBeLessThan(6_10_000_00 * 1.1);
+    expect(s.ticks).toEqual([0, 2_00_000_00, 4_00_000_00, 6_00_000_00]);
   });
 
   test('narrow band away from zero does not force zero in', () => {

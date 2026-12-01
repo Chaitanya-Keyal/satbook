@@ -23,20 +23,34 @@ export function niceStep(raw: number): number {
   return 10 * pow;
 }
 
+/** Headroom over the highest value, as a share of the data's span. */
+const TOP_PAD = 0.06;
+
 /**
- * Nice linear y-domain: lo/hi snapped to the step grid, inclusive tick list.
- * Flat series get padded so the line never sits on an edge.
+ * Linear y-domain with gridlines on nice steps. The bottom snaps down to the
+ * grid (so ₹0 stays the baseline); the top only gets a little headroom over
+ * the highest value instead of rounding up a whole step, which could leave a
+ * third of the plot empty. Ticks are the grid values inside [lo, hi]. A flat
+ * series is centred so the line never sits on an edge.
  */
 export function niceYDomain(min: number, max: number, targetTicks = 4): NiceScale {
   if (min > max) [min, max] = [max, min];
   let span = max - min;
-  if (span === 0) span = Math.max(Math.abs(max), 10_000); // flat: pad by magnitude or ₹100
-  const step = niceStep(span / targetTicks);
-  const lo = Math.floor(min / step) * step;
-  let hi = Math.ceil(max / step) * step;
-  if (hi === lo) hi = lo + step;
+  let lo: number;
+  let hi: number;
+  let step: number;
+  if (span === 0) {
+    span = Math.max(Math.abs(max), 10_000); // flat: pad by magnitude or ₹100
+    step = niceStep(span / targetTicks);
+    lo = min - span / 2;
+    hi = max + span / 2;
+  } else {
+    step = niceStep(span / targetTicks);
+    lo = Math.floor(min / step) * step;
+    hi = max + span * TOP_PAD;
+  }
   const ticks: number[] = [];
-  for (let v = lo; v <= hi + step / 2; v += step) ticks.push(v);
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) ticks.push(v);
   return { lo, hi, step, ticks };
 }
 
