@@ -1,4 +1,5 @@
 import { eq } from 'drizzle-orm';
+import type { PriceMarket } from '../types';
 import { db, schema } from './db';
 
 export function getSetting(key: string): string | null {
@@ -25,6 +26,15 @@ export function getUnit(): 'sats' | 'btc' {
 
 export function setUnit(unit: 'sats' | 'btc'): void {
   setSetting('unit', unit);
+}
+
+/** The market the portfolio is shown at; display only (see rates/india.ts). */
+export function getMarket(): PriceMarket {
+  return getSetting('price_market') === 'india' ? 'india' : 'global';
+}
+
+export function setMarket(market: PriceMarket): void {
+  setSetting('price_market', market);
 }
 
 export function getPasswordHash(): string | null {

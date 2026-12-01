@@ -7,6 +7,11 @@ import { and, asc, eq, gte, lte } from 'drizzle-orm';
 import { db, schema } from '../db';
 
 const PAIR = 'BTC_INR';
+/**
+ * Indian-exchange daily closes, for the Indian-market display mode only. A
+ * pair of their own, so nothing that prices the ledger ever reads them.
+ */
+export const INDIA_PAIR = 'BTC_INR_INDIA';
 
 export const INTERVAL_SEC: Record<'1h' | '1d', number> = { '1h': 3600, '1d': 86400 };
 
@@ -54,13 +59,14 @@ export function persistElapsedCandles(
   interval: '1h' | '1d',
   source: string,
   candles: { periodStart: number; close: number }[],
-  now = nowSec()
+  now = nowSec(),
+  pair = PAIR
 ): void {
   const step = INTERVAL_SEC[interval];
   const rows = candles
     .filter((c) => c.periodStart + step <= now)
     .map((c) => ({
-      pair: PAIR,
+      pair,
       interval,
       periodStart: c.periodStart,
       close: c.close,
@@ -72,13 +78,13 @@ export function persistElapsedCandles(
 }
 
 /** All cached 1d candles with fromPeriodStart ≤ periodStart ≤ toTs, ascending. */
-export function getDailyCandles(fromPeriodStart: number, toTs: number): CandleHit[] {
+export function getDailyCandles(fromPeriodStart: number, toTs: number, pair = PAIR): CandleHit[] {
   return db
     .select()
     .from(schema.priceCandles)
     .where(
       and(
-        eq(schema.priceCandles.pair, PAIR),
+        eq(schema.priceCandles.pair, pair),
         eq(schema.priceCandles.interval, '1d'),
         gte(schema.priceCandles.periodStart, fromPeriodStart),
         lte(schema.priceCandles.periodStart, toTs)

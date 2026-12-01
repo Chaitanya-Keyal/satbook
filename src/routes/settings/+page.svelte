@@ -1,6 +1,7 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
   import Select from '$lib/components/Select.svelte';
+  import { market, setMarketValue } from '$lib/stores/market.svelte';
   import { setUnitValue, unit } from '$lib/stores/unit.svelte';
   import type { ActionData, PageData } from './$types';
 
@@ -67,6 +68,33 @@
       >
         BTC
       </button>
+    </div>
+
+    <p class="mt-6 text-xs text-muted">
+      Market price the portfolio is valued at: its current value, unrealized P/L, wallet values and
+      the chart. Indian exchanges trade at a premium to global ones. This is display only: what you
+      paid and received, tax figures and the rates new entries use stay on the global price. Also
+      flips with <kbd class="rounded border border-border bg-surface-2 px-1 num text-[11px]">m</kbd> or
+      the top-bar toggle.
+    </p>
+    <div
+      class="mt-3 inline-flex rounded-md border border-border p-0.5"
+      role="group"
+      aria-label="price market"
+    >
+      {#each [['global', 'Global'], ['india', 'Indian exchanges']] as const as [value, label] (value)}
+        <button
+          type="button"
+          aria-pressed={market.value === value}
+          onclick={() => setMarketValue(value)}
+          class="rounded-[4px] px-3 py-1 text-xs transition-colors duration-100 {market.value ===
+          value
+            ? 'bg-surface-2 text-text'
+            : 'text-muted hover:text-text'}"
+        >
+          {label}
+        </button>
+      {/each}
     </div>
   </section>
 

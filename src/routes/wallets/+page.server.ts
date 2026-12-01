@@ -2,7 +2,8 @@ import { fail } from '@sveltejs/kit';
 import { and, eq, ne } from 'drizzle-orm';
 import { db, schema } from '$lib/server/db';
 import { getLedger, getPortfolio } from '$lib/server/ledger';
-import { getLivePrice } from '$lib/server/rates';
+import { getMarketPrice } from '$lib/server/rates/india';
+import { getMarket } from '$lib/server/settings';
 import type { LivePricePayload, WalletKind, WalletLayer } from '$lib/types';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -24,7 +25,7 @@ export const load: PageServerLoad = async () => {
   // Price is decoration here — never block the wallets screen on a fetch.
   let price: LivePricePayload | null = null;
   try {
-    price = await getLivePrice();
+    price = await getMarketPrice(getMarket());
   } catch {
     price = null;
   }

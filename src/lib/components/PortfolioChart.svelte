@@ -1,12 +1,14 @@
 <script lang="ts">
   // Hand-rolled SVG chart — portfolio value vs net invested (spec §2, §7).
-  // Self-contained: no props, fetches /api/chart itself; dashboard mount is
-  // unchanged. All amounts are integer paise; formatting happens at render.
-  import type { ChartPayload } from '$lib/types';
+  // Fetches /api/chart itself, again whenever `market` changes. All amounts
+  // are integer paise; formatting happens at render.
+  import type { ChartPayload, PriceMarket } from '$lib/types';
   import { niceYDomain, timeTicks, valueSegments } from '$lib/utils/chart';
   import { formatInr, formatInrCompact } from '$lib/utils/money';
   import { formatIstDateShort } from '$lib/utils/time';
   import { fyOf, fyRange } from '$lib/utils/fy';
+
+  let { market }: { market: PriceMarket } = $props();
 
   const MINUS = '−';
   const DAY = 86400;
@@ -36,6 +38,7 @@
   }
 
   $effect(() => {
+    void market;
     void load();
   });
 

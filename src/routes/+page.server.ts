@@ -1,6 +1,8 @@
 import { db, schema } from '$lib/server/db';
 import { getLedger, getPortfolio } from '$lib/server/ledger';
-import { getLivePrice, getUsdInrNow } from '$lib/server/rates';
+import { getUsdInrNow } from '$lib/server/rates';
+import { getMarketPrice } from '$lib/server/rates/india';
+import { getMarket } from '$lib/server/settings';
 import type { IncomeKind, LivePricePayload, TxType } from '$lib/types';
 import { fyOf } from '$lib/utils/fy';
 import type { PageServerLoad } from './$types';
@@ -24,10 +26,11 @@ export const load: PageServerLoad = async () => {
   const ledger = getLedger();
 
   // Never block the dashboard on price failure; null means no price row has
-  // EVER existed (getLivePrice falls back to the last cached row as stale).
+  // EVER existed (the price falls back to the last cached row as stale).
+  // Valued at the chosen market; nothing here is stored.
   let price: LivePricePayload | null = null;
   try {
-    price = await getLivePrice();
+    price = await getMarketPrice(getMarket());
   } catch {
     price = null;
   }

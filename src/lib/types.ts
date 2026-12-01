@@ -139,12 +139,20 @@ export interface Portfolio {
 // API payload shapes
 // ---------------------------------------------------------------------------
 
+/**
+ * Which market the portfolio is valued at. 'global' is the convention the
+ * ledger and tax use; 'india' shows Indian-exchange prices, display only.
+ */
+export type PriceMarket = 'global' | 'india';
+
 export interface LivePricePayload {
   btcInr: number;
   btcUsd: number;
   source: string;
   fetchedAt: number;
   stale: boolean;
+  /** Set on display prices; absent on the global price used to value entries. */
+  market?: PriceMarket;
 }
 
 export interface RateLookupPayload {
@@ -181,6 +189,7 @@ export interface ChartPoint {
 export interface ChartPayload {
   points: ChartPoint[];
   backfilling: boolean;
+  market?: PriceMarket;
 }
 
 export interface PreviewPayload {

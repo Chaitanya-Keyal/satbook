@@ -8,6 +8,8 @@ process.env.DATABASE_PATH = ':memory:';
 const { db, schema } = await import('../src/lib/server/db/index');
 const rates = await import('../src/lib/server/rates/index');
 const esplora = await import('../src/lib/server/esplora');
+const india = await import('../src/lib/server/rates/india');
+const settings = await import('../src/lib/server/settings');
 
 // ---------------------------------------------------------------------------
 // fetch router
@@ -92,7 +94,9 @@ beforeEach(() => {
   db.delete(schema.priceCandles).run();
   db.delete(schema.fxRates).run();
   db.delete(schema.livePrice).run();
+  db.delete(schema.settings).run();
   rates._resetMemoryCaches();
+  india._resetIndia();
   esplora._clearTxCache();
   calls = [];
   routes = [];
@@ -549,6 +553,157 @@ describe('background backfill', () => {
     calls = [];
     expect(rates.backfillDailySeries(yesterday + 3600)).toEqual({ backfilling: false });
     expect(calls.length).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Indian-market view (display only)
+// ---------------------------------------------------------------------------
+
+describe('Indian market', () => {
+  const dcxTicker = (inr: number) =>
+    route('api.coindcx.com/exchange/ticker', () =>
+      json([
+        { market: 'ETHINR', last_price: '300000' },
+        { market: 'BTCINR', last_price: String(inr) }
+      ])
+    );
+  /** A CoinDCX daily candle row, period-aligned like the real API. */
+  const dcxCandle = (periodStart: number, close: number) => ({ close, time: periodStart * 1000 });
+
+  test('the market setting defaults to global', () => {
+    expect(settings.getMarket()).toBe('global');
+    settings.setMarket('india');
+    expect(settings.getMarket()).toBe('india');
+  });
+
+  test('global market price is the ledger convention, unchanged', async () => {
+    insertLive(5_000_000, 60_000, now());
+    expect(await india.getMarketPrice('global')).toMatchObject({
+      btcInr: 5_000_000,
+      btcUsd: 60_000,
+      market: 'global'
+    });
+  });
+
+  test('live: CoinDCX, USD at the ECB rate, cached for 5 min', async () => {
+    dcxTicker(5_200_000);
+    routeFx();
+    const p = await india.getMarketPrice('india');
+    expect(p).toMatchObject({
+      btcInr: 5_200_000,
+      source: 'coindcx',
+      stale: false,
+      market: 'india'
+    });
+    expect(p.btcUsd).toBeCloseTo(5_200_000 / FX);
+    await india.getMarketPrice('india');
+    expect(callsTo('coindcx')).toBe(1);
+  });
+
+  test('live: CoinDCX down → WazirX', async () => {
+    fail('api.coindcx.com');
+    route('api.wazirx.com', () => json({ symbol: 'btcinr', lastPrice: '5190000' }));
+    routeFx();
+    expect(await india.getIndiaLivePrice()).toMatchObject({ btcInr: 5_190_000, source: 'wazirx' });
+  });
+
+  test('live: both down → the last price, stale, and no retry on every request', async () => {
+    settings.setSetting(
+      'india_live_price',
+      JSON.stringify({ btcInr: 5_100_000, source: 'coindcx', fetchedAt: now() - 3600 })
+    );
+    fail('api.coindcx.com');
+    fail('api.wazirx.com');
+    routeFx();
+    expect(await india.getIndiaLivePrice()).toMatchObject({ btcInr: 5_100_000, stale: true });
+    calls = [];
+    await india.getIndiaLivePrice();
+    expect(callsTo('coindcx') + callsTo('wazirx')).toBe(0);
+  });
+
+  test('live: both down and never fetched → throws', async () => {
+    fail('api.coindcx.com');
+    fail('api.wazirx.com');
+    await expect(india.getIndiaLivePrice()).rejects.toThrow();
+  });
+
+  test('the Indian price never reaches what values entries', async () => {
+    dcxTicker(5_200_000);
+    insertLive(5_000_000, 60_000, now());
+    await india.getIndiaLivePrice();
+    expect(await rates.getBtcInrAt(now() - 60)).toEqual({ rate: 5_000_000, source: 'live' });
+  });
+
+  test('history: stored apart from the global closes, never asked for twice', async () => {
+    const yesterday = floorDay(now()) - DAY;
+    route('public.coindcx.com/market_data/candles', () =>
+      json([
+        dcxCandle(floorDay(now()), 1),
+        dcxCandle(yesterday, 5_300_000),
+        dcxCandle(yesterday - DAY, 5_250_000)
+      ])
+    );
+    const r = await india.ensureIndiaDailySeries(yesterday - DAY + 3600);
+    expect(r).toEqual({ backfilling: false, failed: false });
+    const closes = india.getIndiaDailyCloses(yesterday - DAY, now());
+    expect(closes.get(yesterday)).toBe(5_300_000);
+    expect(closes.has(floorDay(now()))).toBe(false); // today is unfinished
+    // The ledger's own series and lookups never see these rows.
+    expect(rates.getDailyCloses(yesterday - DAY, now()).size).toBe(0);
+    calls = [];
+    expect(await india.ensureIndiaDailySeries(yesterday - DAY + 3600)).toEqual({
+      backfilling: false,
+      failed: false
+    });
+    expect(calls.length).toBe(0);
+  });
+
+  test('history: a close not out yet is asked for again, but not on every request', async () => {
+    const yesterday = floorDay(now()) - DAY;
+    route('public.coindcx.com/market_data/candles', () =>
+      json([dcxCandle(yesterday - DAY, 5_250_000)])
+    );
+    expect(india.backfillIndiaDailySeries(yesterday - DAY + 3600)).toEqual({ backfilling: true });
+    await india._backfillSettled();
+    expect(india.getIndiaDailyCloses(yesterday - DAY, now()).get(yesterday - DAY)).toBe(5_250_000);
+    calls = [];
+    expect(india.backfillIndiaDailySeries(yesterday - DAY + 3600)).toEqual({ backfilling: false });
+    expect(calls.length).toBe(0);
+  });
+
+  test('history: days before CoinDCX history count as covered', async () => {
+    const from = floorDay(now()) - 60 * DAY;
+    const historyStart = floorDay(now()) - 30 * DAY; // CoinDCX has nothing earlier
+    route('public.coindcx.com/market_data/candles', (url) => {
+      const q = new URL(url).searchParams;
+      const out = [];
+      for (
+        let d = Number(q.get('startTime')) / 1000;
+        d <= Number(q.get('endTime')) / 1000;
+        d += DAY
+      )
+        if (d >= historyStart) out.push(dcxCandle(d, 5_000_000 + d / DAY));
+      return json(out);
+    });
+    expect(await india.ensureIndiaDailySeries(from)).toEqual({ backfilling: false, failed: false });
+    calls = [];
+    // Reaching further back asks only for the new, older days, once.
+    await india.ensureIndiaDailySeries(from - 10 * DAY);
+    expect(callsTo('candles')).toBe(1);
+    expect(Number(new URL(calls[0]).searchParams.get('endTime')) / 1000).toBe(from - DAY);
+    calls = [];
+    await india.ensureIndiaDailySeries(from - 10 * DAY);
+    expect(calls.length).toBe(0);
+  });
+
+  test('history: CoinDCX down → failed, nothing claimed', async () => {
+    fail('public.coindcx.com');
+    expect(await india.ensureIndiaDailySeries(now() - 5 * DAY)).toEqual({
+      backfilling: true,
+      failed: true
+    });
+    expect(settings.getSetting('india_1d_covered')).toBeNull();
   });
 });
 

@@ -33,6 +33,7 @@ export const load: PageServerLoad = async ({ params }) => {
     }
   }
 
+  // Always the global price: the Indian-market view never values an entry.
   let live: { btcInr: number; btcUsd: number } | null = null;
   try {
     const p = await getLivePrice();
