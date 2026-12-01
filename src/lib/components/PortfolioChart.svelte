@@ -5,7 +5,7 @@
   import type { ChartPayload, PriceMarket } from '$lib/types';
   import { niceYDomain, timeTicks, valueSegments } from '$lib/utils/chart';
   import { formatInr, formatInrCompact } from '$lib/utils/money';
-  import { formatIstDateShort } from '$lib/utils/time';
+  import { formatIstDateShort, formatIstFull } from '$lib/utils/time';
   import { fyOf, fyRange } from '$lib/utils/fy';
 
   let { market }: { market: PriceMarket } = $props();
@@ -17,21 +17,38 @@
 
   // --- data ----------------------------------------------------------------
 
+  // --- range chips ---------------------------------------------------------
+
+  // The short ranges use hourly points (the last two weeks); the rest daily.
+  const RANGES = ['1D', '1W', '2W', '1M', '3M', '6M', '1Y', 'FY', 'All'] as const;
+  type Range = (typeof RANGES)[number];
+  const HOURLY_DAYS: Partial<Record<Range, number>> = { '1D': 1, '1W': 7, '2W': 14 };
+  let range = $state<Range>('All');
+  const res = $derived<'day' | 'hour'>(range in HOURLY_DAYS ? 'hour' : 'day');
+
+  function setRange(r: Range) {
+    range = r;
+    hover = null;
+  }
+
   let payload = $state<ChartPayload | null>(null);
   let failed = $state(false);
   let tries = 0; // backfill re-fetches consumed (not reactive on purpose)
   let gaveUp = $state(false);
   let pollNonce = $state(0);
 
-  async function load() {
+  const urlFor = (r: 'day' | 'hour') => (r === 'hour' ? '/api/chart?res=hour' : '/api/chart');
+
+  // Keeps showing the current frame while the next one loads, so switching
+  // range or market never blanks the chart.
+  async function load(r: 'day' | 'hour' = res) {
     failed = false;
-    payload = null;
     gaveUp = false;
     tries = 0;
     try {
-      const res = await fetch('/api/chart');
-      if (!res.ok) throw new Error(String(res.status));
-      payload = (await res.json()) as ChartPayload;
+      const resp = await fetch(urlFor(r));
+      if (!resp.ok) throw new Error(String(resp.status));
+      payload = (await resp.json()) as ChartPayload;
     } catch {
       failed = true;
     }
@@ -39,13 +56,14 @@
 
   $effect(() => {
     void market;
-    void load();
+    void load(res);
   });
 
   // While candles backfill: keep the frame, re-fetch every 5s, cap at ~12
   // tries then settle on "some history unavailable".
   $effect(() => {
     void pollNonce;
+    const r = res;
     if (!payload?.backfilling || gaveUp || failed) return;
     const t = setTimeout(async () => {
       if (tries >= MAX_BACKFILL_TRIES) {
@@ -54,8 +72,8 @@
       }
       tries += 1;
       try {
-        const res = await fetch('/api/chart');
-        if (res.ok) payload = (await res.json()) as ChartPayload;
+        const resp = await fetch(urlFor(r));
+        if (resp.ok) payload = (await resp.json()) as ChartPayload;
       } catch {
         // keep the current frame; next tick retries
       }
@@ -64,29 +82,16 @@
     return () => clearTimeout(t);
   });
 
-  // --- range chips ---------------------------------------------------------
-
-  const RANGES = ['1M', '3M', '6M', '1Y', 'FY', 'All'] as const;
-  type Range = (typeof RANGES)[number];
-  let range = $state<Range>('All');
-
-  function setRange(r: Range) {
-    range = r;
-    hover = null;
-  }
-
-  const pts = $derived(
-    (payload?.points ?? []).map((p) => ({
-      ...p,
-      ts: Date.UTC(+p.date.slice(0, 4), +p.date.slice(5, 7) - 1, +p.date.slice(8, 10)) / 1000
-    }))
-  );
+  const pts = $derived(payload?.points ?? []);
+  const hourlyPts = $derived(pts.length > 1 && pts[1].ts - pts[0].ts < DAY);
 
   const cutoff = $derived.by(() => {
     if (range === 'All' || pts.length === 0) return -Infinity;
     const last = pts[pts.length - 1].ts;
     if (range === 'FY') return fyRange(fyOf(last)).startTs;
-    const months = { '1M': 1, '3M': 3, '6M': 6, '1Y': 12 }[range];
+    const days = HOURLY_DAYS[range];
+    if (days != null) return last - days * DAY;
+    const months = { '1M': 1, '3M': 3, '6M': 6, '1Y': 12 }[range as '1M' | '3M' | '6M' | '1Y'];
     const d = new Date(last * 1000);
     d.setUTCMonth(d.getUTCMonth() - months);
     return d.getTime() / 1000;
@@ -110,14 +115,17 @@
     for (const p of filtered) {
       if (p.investedMinor < min) min = p.investedMinor;
       if (p.investedMinor > max) max = p.investedMinor;
-      if (p.valueMinor != null) {
-        if (p.valueMinor < min) min = p.valueMinor;
-        if (p.valueMinor > max) max = p.valueMinor;
+      // The other market's value counts too, so switching market only moves
+      // the line, never the scale.
+      for (const v of [p.valueMinor, p.altValueMinor]) {
+        if (v == null) continue;
+        if (v < min) min = v;
+        if (v > max) max = v;
       }
     }
     const yd = niceYDomain(min, max);
     const t0 = filtered[0].ts;
-    const t1 = n > 1 ? filtered[n - 1].ts : t0 + DAY;
+    const t1 = n > 1 ? filtered[n - 1].ts : t0 + (hourlyPts ? 3600 : DAY);
     const iw = plotW - PAD.l - PAD.r;
     const ih = plotH - PAD.t - PAD.b;
     const x = (t: number) => PAD.l + ((t - t0) / (t1 - t0)) * iw;
@@ -305,7 +313,7 @@
         <button
           type="button"
           class="rounded-md border border-border px-2.5 py-1 num text-xs text-muted transition-colors duration-100 hover:bg-surface-2 hover:text-text"
-          onclick={load}
+          onclick={() => load()}
         >
           Retry
         </button>
@@ -456,7 +464,11 @@
           class="pointer-events-none absolute top-2 z-10 w-44 rounded-md border border-border bg-surface px-3 py-2"
           style="left: {r2(tip.left)}px"
         >
-          <p class="num text-[11px] text-muted">{formatIstDateShort(tip.p.ts)}</p>
+          <p class="num text-[11px] text-muted">
+            {formatIstDateShort(tip.p.ts)}{hourlyPts
+              ? ` · ${formatIstFull(tip.p.ts).slice(11, 16)}`
+              : ''}
+          </p>
           <dl class="mt-1.5 space-y-1 num text-xs">
             <div class="flex items-center justify-between gap-4">
               <dt class="flex items-center gap-1.5 text-muted">

@@ -10,6 +10,7 @@ const rates = await import('../src/lib/server/rates/index');
 const esplora = await import('../src/lib/server/esplora');
 const india = await import('../src/lib/server/rates/india');
 const settings = await import('../src/lib/server/settings');
+const hourly = await import('../src/lib/server/rates/hourly');
 
 // ---------------------------------------------------------------------------
 // fetch router
@@ -704,6 +705,72 @@ describe('Indian market', () => {
       failed: true
     });
     expect(settings.getSetting('india_1d_covered')).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Hourly closes (1D / 1W / 2W chart ranges)
+// ---------------------------------------------------------------------------
+
+describe('hourly closes', () => {
+  const H = 3600;
+  const lastHour = () => floorHour(now()) - H;
+
+  test('global: Binance 1h × ECB, finished hours only, in the background', async () => {
+    const from = lastHour() - 2 * H;
+    route('interval=1h', () =>
+      json([
+        kline(from, 60_000),
+        kline(from + H, 60_100),
+        kline(lastHour(), 60_200),
+        kline(floorHour(now()), 1)
+      ])
+    );
+    routeFx();
+    expect(hourly.backfillHourly('global', from)).toEqual({ backfilling: true });
+    await rates._backfillSettled();
+    const closes = hourly.getHourlyCloses('global', from, now());
+    expect(closes.get(lastHour())).toBeCloseTo(60_200 * FX);
+    expect(closes.has(floorHour(now()))).toBe(false);
+    calls = [];
+    expect(hourly.backfillHourly('global', from)).toEqual({ backfilling: false });
+    expect(calls.length).toBe(0);
+  });
+
+  test('Indian: CoinDCX 1h, kept apart from the global hourly rows', async () => {
+    const from = lastHour() - H;
+    route('public.coindcx.com/market_data/candles', (url) => {
+      expect(url).toContain('interval=1h');
+      return json([
+        { close: 6_300_000, time: from * 1000 },
+        { close: 6_310_000, time: lastHour() * 1000 }
+      ]);
+    });
+    hourly.backfillHourly('india', from);
+    await rates._backfillSettled();
+    expect(hourly.getHourlyCloses('india', from, now()).get(lastHour())).toBe(6_310_000);
+    expect(hourly.getHourlyCloses('global', from, now()).size).toBe(0);
+  });
+
+  test('only the last two weeks are fetched, however old the ledger', async () => {
+    let asked = 0;
+    route('interval=1h', (url) => {
+      asked = Number(new URL(url).searchParams.get('startTime')) / 1000;
+      return json([kline(lastHour(), 60_000)]);
+    });
+    routeFx();
+    hourly.backfillHourly('global', now() - 400 * DAY);
+    await rates._backfillSettled();
+    expect(asked).toBe(floorHour(now()) - 14 * DAY);
+  });
+
+  test('a provider failure pauses instead of retrying per poll', async () => {
+    fail('api.binance.com');
+    hourly.backfillHourly('global', now() - DAY);
+    await rates._backfillSettled();
+    calls = [];
+    expect(hourly.backfillHourly('global', now() - DAY)).toEqual({ backfilling: false });
+    expect(calls.length).toBe(0);
   });
 });
 

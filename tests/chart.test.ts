@@ -77,6 +77,32 @@ describe('niceYDomain', () => {
 });
 
 describe('timeTicks', () => {
+  test('1D of hourly points → IST clock ticks, midnight shows the date', () => {
+    const t0 = utc(2026, 7, 5) + 10 * 3600; // 15:30 IST
+    const ticks = timeTicks(t0, t0 + DAY);
+    expect(ticks.map((t) => t.label)).toEqual([
+      '16:00',
+      '20:00',
+      '6 Jul',
+      '04:00',
+      '08:00',
+      '12:00'
+    ]);
+    // 16:00 IST is 10:30 UTC
+    expect(ticks[0].ts).toBe(utc(2026, 7, 5) + 10.5 * 3600);
+  });
+
+  test('1W → one tick per IST midnight; 2W → every other', () => {
+    const t0 = utc(2026, 7, 5) + 10 * 3600;
+    const week = timeTicks(t0, t0 + 7 * DAY);
+    expect(week).toHaveLength(7);
+    expect(week[0].label).toBe('6 Jul');
+    expect((week[0].ts + 19800) % DAY).toBe(0);
+    const twoWeeks = timeTicks(t0, t0 + 14 * DAY);
+    expect(twoWeeks.length).toBeLessThanOrEqual(7);
+    expect(twoWeeks[1].ts - twoWeeks[0].ts).toBe(2 * DAY);
+  });
+
   test('1M-ish span → weekly day ticks', () => {
     const t0 = utc(2026, 7, 5);
     const ticks = timeTicks(t0, t0 + 30 * DAY);

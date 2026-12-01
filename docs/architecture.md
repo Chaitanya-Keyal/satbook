@@ -45,9 +45,11 @@ goes through a BigInt `mulDivRound` (paise×sats products overflow
 | Live BTC price (USD, 5-min TTL, fetched on demand)  | CoinGecko                                   | Binance, Coinbase, Kraken               |
 | Historical BTC price at a timestamp                 | Binance 1h klines                           | Coinbase daily spot, CoinGecko (≤365 d) |
 | Daily series for the portfolio chart                | Binance 1d klines, backfilled incrementally | —                                       |
+| Hourly series for the chart's 1D / 1W / 2W          | Binance 1h klines (last 14 days)            | —                                       |
 | USD/INR and EUR/INR (current + historical)          | Frankfurter (ECB, back to 2009)             | fawazahmed0 currency-api                |
 | Txid lookup (Esplora API dialect)                   | blockstream.info                            | mempool.emzy.de, mempool.space          |
 | Indian-market view only: live BTC/INR               | CoinDCX                                     | WazirX                                  |
+| Indian-market view only: hourly closes (1D–2W)      | CoinDCX 1h candles                          | the previous hour carried forward       |
 | Indian-market view only: daily closes for the chart | CoinDCX 1d candles                          | the global close for that day           |
 
 **One market convention.** Every BTC price is a global (US-market) quote, and

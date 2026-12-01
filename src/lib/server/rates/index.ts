@@ -9,7 +9,8 @@
 import type { RateSource } from '../../types';
 import { utcDateString } from '../../utils/time';
 import * as cache from './cache';
-import { _resetPauses, pause, paused, resume } from './cooldown';
+import { _resetBackground, _settled, inBackground } from './background';
+import { _resetPauses } from './cooldown';
 import * as binance from './providers/binance';
 import * as coinbase from './providers/coinbase';
 import * as coingecko from './providers/coingecko';
@@ -281,7 +282,7 @@ export async function ensureDailySeries(
  * that endpoint is down and the gap is short, the per-day lookup instead
  * (cache, then frankfurter, then fawaz).
  */
-async function usdInrForDays(
+export async function usdInrForDays(
   days: number[]
 ): Promise<((date: string) => number | undefined) | null> {
   // ECB publishes business days only, so start a week early: weekends and
@@ -311,35 +312,21 @@ async function usdInrForDays(
   return byDate.size > 0 ? (date) => byDate.get(date) : null;
 }
 
-let backfillRun: Promise<void> | null = null;
-
 /**
  * Starts fetching missing daily closes in the background and says whether a
- * caller should poll for more. Never waits on a provider. After a failed run
- * it stays quiet for a while, so the chart shows the gap instead of waiting.
+ * caller should poll for more. Never waits on a provider; after a failed run
+ * it pauses, so the chart shows the gap instead of waiting.
  */
 export function backfillDailySeries(fromTs: number): { backfilling: boolean } {
-  if (backfillRun) return { backfilling: true };
   const firstDay = Math.floor(fromTs / DAY) * DAY;
   const lastDay = Math.floor(cache.nowSec() / DAY) * DAY - DAY;
-  if (firstDay > lastDay || missingDays(firstDay, lastDay).length === 0)
-    return { backfilling: false };
-  if (paused(BACKFILL)) return { backfilling: false };
-  backfillRun = ensureDailySeries(fromTs)
-    .then((r) => {
-      if (r.failed) pause(BACKFILL, 'no price or FX data');
-      else resume(BACKFILL);
-    })
-    .catch((e) => pause(BACKFILL, e instanceof Error ? e.message : String(e)))
-    .finally(() => {
-      backfillRun = null;
-    });
-  return { backfilling: true };
+  const needed = firstDay <= lastDay && missingDays(firstDay, lastDay).length > 0;
+  return inBackground(BACKFILL, needed, () => ensureDailySeries(fromTs));
 }
 
-/** Test hook: resolves once the background backfill (if any) has finished. */
+/** Test hook: resolves once background backfills (if any) have finished. */
 export function _backfillSettled(): Promise<void> {
-  return backfillRun ?? Promise.resolve();
+  return _settled();
 }
 
 function missingDays(firstDay: number, lastDay: number): number[] {
@@ -364,5 +351,5 @@ export function getDailyCloses(fromTs: number, toTs: number): Map<string, number
 export function _resetMemoryCaches(): void {
   fxLatestCache.clear();
   _resetPauses();
-  backfillRun = null;
+  _resetBackground();
 }

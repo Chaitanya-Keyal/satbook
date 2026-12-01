@@ -182,8 +182,11 @@ export interface EsploraTxPayload {
 
 export interface ChartPoint {
   date: string; // 'YYYY-MM-DD' (UTC day)
+  ts: number; // period start, unix sec UTC (a day, or an hour for ?res=hour)
   valueMinor: number | null; // null while candles are backfilling
   investedMinor: number;
+  /** The value at the other market, when its prices are known (keeps the scale put). */
+  altValueMinor?: number | null;
 }
 
 export interface ChartPayload {

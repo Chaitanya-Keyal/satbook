@@ -7,6 +7,7 @@
 import type { LivePricePayload, PriceMarket } from '../../types';
 import { getSetting, setSetting } from '../settings';
 import * as cache from './cache';
+import { _resetBackground, _settled, inBackground } from './background';
 import { pause, paused, resume } from './cooldown';
 import { getLivePrice, getUsdInrNow } from './index';
 import * as coindcx from './providers/coindcx';
@@ -148,7 +149,7 @@ export async function ensureIndiaDailySeries(
       chunks.push([from, Math.min(end, from + (MAX_DAYS_PER_CALL - 1) * DAY)]);
     if (before && covered() != null) chunks.reverse();
     for (const [from, to] of chunks) {
-      const candles = await coindcx.fetchDailyCandles(from * 1000, to * 1000);
+      const candles = await coindcx.fetchCandles('1d', from * 1000, to * 1000);
       if (candles == null) return { backfilling: true, failed: true };
       cache.persistElapsedCandles('1d', 'coindcx', candles, now, cache.INDIA_PAIR);
       const newest = candles.reduce(
@@ -174,31 +175,19 @@ export async function ensureIndiaDailySeries(
   return { backfilling: gaps(firstDay, lastDay).length > 0, failed: false };
 }
 
-let backfillRun: Promise<void> | null = null;
-/** After a run that found nothing new (yesterday's close not out yet), wait. */
-let quietUntil = 0;
-const QUIET_SEC = 3600;
-
 /**
- * Like backfillDailySeries in ./index.ts, for the Indian-market closes: starts
- * the fetch in the background and says whether to poll for more.
+ * Like backfillDailySeries in ./index.ts, for the Indian-market closes. After
+ * a run that found nothing new (yesterday's close not out yet), it waits an
+ * hour before asking again.
  */
 export function backfillIndiaDailySeries(fromTs: number): { backfilling: boolean } {
-  if (backfillRun) return { backfilling: true };
   const { firstDay, lastDay } = span(fromTs, cache.nowSec());
-  if (gaps(firstDay, lastDay).length === 0 || paused(BACKFILL) || cache.nowSec() < quietUntil)
-    return { backfilling: false };
-  backfillRun = ensureIndiaDailySeries(fromTs)
-    .then((r) => {
-      if (r.failed) pause(BACKFILL, 'CoinDCX gave no candles');
-      else resume(BACKFILL);
-      if (!r.failed && r.backfilling) quietUntil = cache.nowSec() + QUIET_SEC;
-    })
-    .catch((e) => pause(BACKFILL, e instanceof Error ? e.message : String(e)))
-    .finally(() => {
-      backfillRun = null;
-    });
-  return { backfilling: true };
+  return inBackground(
+    BACKFILL,
+    gaps(firstDay, lastDay).length > 0,
+    () => ensureIndiaDailySeries(fromTs),
+    3600
+  );
 }
 
 /** Indian-market closes by period start (unix sec), strictly from cache. */
@@ -211,9 +200,8 @@ export function getIndiaDailyCloses(fromTs: number, toTs: number): Map<number, n
 
 /** Test hooks. */
 export function _backfillSettled(): Promise<void> {
-  return backfillRun ?? Promise.resolve();
+  return _settled();
 }
 export function _resetIndia(): void {
-  backfillRun = null;
-  quietUntil = 0;
+  _resetBackground();
 }
