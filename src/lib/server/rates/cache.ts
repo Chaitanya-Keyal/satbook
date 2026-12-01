@@ -7,6 +7,7 @@ import { and, asc, eq, gte, lte } from 'drizzle-orm';
 import { db, schema } from '../db';
 
 const PAIR = 'BTC_INR';
+export const GLOBAL_PAIR = PAIR;
 /**
  * Indian-exchange daily closes, for the Indian-market display mode only. A
  * pair of their own, so nothing that prices the ledger ever reads them.
@@ -79,13 +80,23 @@ export function persistElapsedCandles(
 
 /** All cached 1d candles with fromPeriodStart ≤ periodStart ≤ toTs, ascending. */
 export function getDailyCandles(fromPeriodStart: number, toTs: number, pair = PAIR): CandleHit[] {
+  return getCandleRange('1d', fromPeriodStart, toTs, pair);
+}
+
+/** Cached candles of `interval` with fromPeriodStart ≤ periodStart ≤ toTs, ascending. */
+export function getCandleRange(
+  interval: '1h' | '1d',
+  fromPeriodStart: number,
+  toTs: number,
+  pair = PAIR
+): CandleHit[] {
   return db
     .select()
     .from(schema.priceCandles)
     .where(
       and(
         eq(schema.priceCandles.pair, pair),
-        eq(schema.priceCandles.interval, '1d'),
+        eq(schema.priceCandles.interval, interval),
         gte(schema.priceCandles.periodStart, fromPeriodStart),
         lte(schema.priceCandles.periodStart, toTs)
       )

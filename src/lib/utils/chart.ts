@@ -47,8 +47,14 @@ export interface TimeTick {
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+const IST = 19800; // +05:30
+const pad2 = (n: number) => n.toString().padStart(2, '0');
+
 /**
- * Sparse month/year ticks over [t0, t1] (unix sec UTC), ≤ maxTicks.
+ * Sparse ticks over [t0, t1] (unix sec UTC), ≤ maxTicks.
+ * - up to 3 days (hourly points): every 4 or 6 hours on the IST clock, '14:00',
+ *   with IST midnight labelled by its date
+ * - up to 16 days: IST midnights, every day or every other, '8 Jul'
  * - short spans (≤ ~10 weeks): weekly '8 Jul' ticks anchored at t0
  * - month-scale: month boundaries aligned to the calendar (quarters, half-years),
  *   labeled 'May', with January carrying the year ('Jan ’24')
@@ -58,6 +64,25 @@ export function timeTicks(t0: number, t1: number, maxTicks = 7): TimeTick[] {
   if (t1 <= t0) return [];
   const DAY = 86400;
   const spanDays = (t1 - t0) / DAY;
+  const istDate = (ts: number) => {
+    const d = new Date((ts + IST) * 1000);
+    return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+  };
+
+  if (spanDays <= 16) {
+    const step = spanDays <= 3 ? (spanDays <= 1.5 ? 4 : 6) * 3600 : (spanDays <= 8 ? 1 : 2) * DAY;
+    const out: TimeTick[] = [];
+    // First boundary at or after t0 on the IST clock (IST midnights for day steps).
+    for (let ts = Math.ceil((t0 + IST) / step) * step - IST; ts <= t1; ts += step) {
+      const local = (ts + IST) % DAY;
+      const label =
+        step >= DAY || local === 0
+          ? istDate(ts)
+          : `${pad2(Math.floor(local / 3600))}:${pad2(Math.floor((local % 3600) / 60))}`;
+      out.push({ ts, label });
+    }
+    return out;
+  }
 
   if (spanDays <= 70) {
     const stepDays = spanDays <= 40 ? 7 : 14;

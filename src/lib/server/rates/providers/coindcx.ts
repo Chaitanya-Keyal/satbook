@@ -23,16 +23,18 @@ export async function fetchBtcInr(): Promise<number | null> {
 }
 
 /**
- * Daily candles in [startMs, endMs], ≤1000 per call, any order. null on
- * failure; an empty array is a successful answer with no data.
+ * Candles in [startMs, endMs], ≤1000 per call, any order. null on failure; an
+ * empty array is a successful answer with no data.
  */
-export async function fetchDailyCandles(
+export async function fetchCandles(
+  interval: '1h' | '1d',
   startMs: number,
   endMs: number
 ): Promise<InrCandle[] | null> {
+  const stepMs = interval === '1h' ? 3_600_000 : 86_400_000;
   try {
     const url =
-      'https://public.coindcx.com/market_data/candles?pair=I-BTC_INR&interval=1d' +
+      `https://public.coindcx.com/market_data/candles?pair=I-BTC_INR&interval=${interval}` +
       `&startTime=${startMs}&endTime=${endMs}&limit=1000`;
     const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
     if (!res.ok) return null;
@@ -45,7 +47,7 @@ export async function fetchDailyCandles(
       // CoinDCX has emitted stray candles at odd times next to the real one;
       // only period-aligned rows are kept.
       if (!Number.isFinite(close) || close <= 0 || !Number.isFinite(timeMs)) continue;
-      if (timeMs % 86_400_000 !== 0) continue;
+      if (timeMs % stepMs !== 0) continue;
       out.push({ periodStart: timeMs / 1000, close });
     }
     return out;
