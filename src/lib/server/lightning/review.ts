@@ -2,10 +2,11 @@
 // writes that settle them — record (through createTx, so every rule a hand
 // entry meets applies), link to a row entered by hand, or ignore.
 
+import type { PriceMarket } from '../../types';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { db, schema } from '../db';
 import { createTx } from '../ledger';
-import { getBtcInrAt } from '../rates';
+import { getBtcInrAtMarket } from '../rates/india';
 import { mulDivRound, SATS_PER_BTC } from '../../utils/money';
 import { type Decision, draftFor, type StoredPayment, type Suggestion, suggest } from './classify';
 import { importKeyFor, ledgerLinks, lightningWallet } from './node';
@@ -76,7 +77,8 @@ function linkCandidates(p: StoredPayment, s: Suggestion): LinkCandidate[] {
     .map(({ importKey: _, ...r }) => r);
 }
 
-export async function pendingPayments(): Promise<PendingPayment[]> {
+/** Pending payments, with their INR value at `market`'s price when they arrived. */
+export async function pendingPayments(market: PriceMarket): Promise<PendingPayment[]> {
   const node = currentNode();
   if (!node) return [];
   const out: PendingPayment[] = [];
@@ -85,7 +87,7 @@ export async function pendingPayments(): Promise<PendingPayment[]> {
     let inrMinor: number | null = null;
     if (suggestion.actions.length > 0) {
       try {
-        const hit = await getBtcInrAt(row.completedAt);
+        const hit = await getBtcInrAtMarket(row.completedAt, market);
         if (hit)
           inrMinor = mulDivRound(
             Math.round(hit.rate * 100),
@@ -137,7 +139,7 @@ function findPending(key: string): StoredPayment | { error: string } {
 export async function recordPayment(
   key: string,
   decision: Decision,
-  opts: { allowTestnet: boolean }
+  opts: { allowTestnet: boolean; market: PriceMarket }
 ): Promise<Result> {
   const node = currentNode();
   if (node && !node.mainnet && !opts.allowTestnet)
@@ -147,7 +149,7 @@ export async function recordPayment(
     return { ok: false, error: 'choose the wallet that stands for the node in Settings' };
   const row = findPending(key);
   if ('error' in row) return { ok: false, error: row.error };
-  const hit = await getBtcInrAt(row.completedAt).catch(() => null);
+  const hit = await getBtcInrAtMarket(row.completedAt, opts.market).catch(() => null);
   if (!hit) return { ok: false, error: 'no BTC/INR rate for this time yet — try again later' };
   const built = draftFor(row, decision, {
     nodeWalletId: wallet.id,
@@ -207,7 +209,7 @@ export function ignoreBefore(ts: number): number {
 export async function recordAsSuggested(
   key: string,
   kind: 'donation' | 'grant' | 'income',
-  opts: { allowTestnet: boolean }
+  opts: { allowTestnet: boolean; market: PriceMarket }
 ): Promise<Result> {
   const row = findPending(key);
   if ('error' in row) return { ok: false, error: row.error };

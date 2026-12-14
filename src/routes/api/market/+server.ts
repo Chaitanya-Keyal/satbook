@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { setMarket } from '$lib/server/settings';
+import { setEntryMarket, setMarket } from '$lib/server/settings';
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async ({ request }) => {
@@ -13,12 +13,13 @@ export const POST: RequestHandler = async ({ request }) => {
   } catch {
     // fall through — junk body 400s below
   }
-  const market =
-    typeof body === 'object' && body !== null
-      ? (body as Record<string, unknown>).market
-      : undefined;
-  if (market !== 'global' && market !== 'india')
-    return json({ error: "market must be 'global' or 'india'" }, { status: 400 });
-  setMarket(market);
-  return json({ ok: true, market });
+  // `market`: the display market. `entryMarket`: the default for new entries.
+  const o = typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+  const key = 'entryMarket' in o ? 'entryMarket' : 'market';
+  const value = o[key];
+  if (value !== 'global' && value !== 'india')
+    return json({ error: `${key} must be 'global' or 'india'` }, { status: 400 });
+  if (key === 'entryMarket') setEntryMarket(value);
+  else setMarket(value);
+  return json({ ok: true, [key]: value });
 };

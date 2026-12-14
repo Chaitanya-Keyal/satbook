@@ -40,34 +40,44 @@ goes through a BigInt `mulDivRound` (paise×sats products overflow
 
 ## External data
 
-| Need                                                | Primary                                     | Fallbacks                               |
-| --------------------------------------------------- | ------------------------------------------- | --------------------------------------- |
-| Live BTC price (USD, 5-min TTL, fetched on demand)  | CoinGecko                                   | Binance, Coinbase, Kraken               |
-| Historical BTC price at a timestamp                 | Binance 1h klines                           | Coinbase daily spot, CoinGecko (≤365 d) |
-| Daily series for the portfolio chart                | Binance 1d klines, backfilled incrementally | —                                       |
-| Hourly series for the chart's 1D / 1W / 2W          | Binance 1h klines (last 14 days)            | —                                       |
-| USD/INR and EUR/INR (current + historical)          | Frankfurter (ECB, back to 2009)             | fawazahmed0 currency-api                |
-| Txid lookup (Esplora API dialect)                   | blockstream.info                            | mempool.emzy.de, mempool.space          |
-| Indian-market view only: live BTC/INR               | CoinDCX                                     | WazirX                                  |
-| Indian-market view only: hourly closes (1D–2W)      | CoinDCX 1h candles                          | the previous hour carried forward       |
-| Indian-market view only: daily closes for the chart | CoinDCX 1d candles                          | the global close for that day           |
+| Need                                                | Primary                                     | Fallbacks                                    |
+| --------------------------------------------------- | ------------------------------------------- | -------------------------------------------- |
+| Live BTC price (USD, 5-min TTL, fetched on demand)  | CoinGecko                                   | Binance, Coinbase, Kraken                    |
+| Historical BTC price at a timestamp                 | Binance 1h klines                           | Coinbase daily spot, CoinGecko (≤365 d)      |
+| Daily series for the portfolio chart                | Binance 1d klines, backfilled incrementally | —                                            |
+| Hourly series for the chart's 1D / 1W / 2W          | Binance 1h klines (last 14 days)            | —                                            |
+| USD/INR and EUR/INR (current + historical)          | Frankfurter (ECB, back to 2009)             | fawazahmed0 currency-api                     |
+| Txid lookup (Esplora API dialect)                   | blockstream.info                            | mempool.emzy.de, mempool.space               |
+| Indian market: live BTC/INR                         | CoinDCX                                     | WazirX                                       |
+| Indian market: 1h closes (entry rates, 1D–2W chart) | CoinDCX 1h candles                          | global rate (entries), previous hour (chart) |
+| Indian market: daily closes (entry rates, chart)    | CoinDCX 1d candles                          | the global close for that day                |
 
-**One market convention.** Every BTC price is a global (US-market) quote, and
-every INR figure is that USD price × the ECB reference rate for the same date —
-including the chart, backdated rate lookups, and the USD equivalents on the
-dashboard. Indian-exchange quotes carry a premium (≈3%); mixing them with
-global quotes silently distorted the implied USD/INR rate, so the ledger never
-uses them. ECB publishes business days only: weekend and holiday dates resolve
-to the previous business day.
+**Two markets, kept apart.** A global BTC price is a US-market quote, and its
+INR figure is that USD price × the ECB reference rate for the same date. The
+Indian price is what BTC trades for on Indian exchanges (CoinDCX, WazirX), at a
+premium. The two never mix inside one figure: an INR value comes wholly from
+one market, and USD equivalents always use the ECB rate, never a rate implied
+by dividing two BTC prices. (Mixing them once made the implied USD/INR rate,
+and every USD figure, jump whenever a fallback engaged.) ECB publishes business
+days only: weekend and holiday dates resolve to the previous business day.
 
-**The Indian-market view** (top-bar toggle, `m`, or Settings) is display only.
-It values the portfolio at the Indian-exchange price: current value, unrealized
-P/L, wallet and Lightning values, and the chart. Stored transaction values, the
-rates the entry form looks up (live or backdated), the FIFO engine and every
-tax figure stay on the global convention, whichever view is on. Its prices live
-apart from the global ones: the live price in its own setting, daily closes
-under their own pair (`BTC_INR_INDIA`), so no global lookup can read them. USD
-equivalents in this view are the Indian INR price at the ECB rate.
+**Valuing entries.** When an entry's INR value comes from the market price
+rather than a known amount (the entry form's live or backdated rate, a
+Lightning payment recorded from review), it uses the entry market: Indian
+exchanges by default (Settings), switchable per entry and on the review page.
+Indian rates come from CoinDCX (the live price within the hour, else its 1h
+candle open at that time, else its daily close); where CoinDCX has nothing,
+the global rate is used and the saved rate source says so (`coindcx-1h` vs
+`binance-1h`). Entries in USD or EUR always use the global price, since Indian
+exchanges quote INR only. A stored value never changes when either setting
+does.
+
+**The display market** (top-bar toggle, `m`, or Settings) only changes what is
+shown: current value, unrealized P/L, wallet and Lightning values, and the
+chart, whose y-axis covers both markets so switching only moves the line.
+Indian prices live apart from the global ones: the live price in its own
+setting, candles under their own pair (`BTC_INR_INDIA`), so no global lookup
+can read them.
 
 Historical candles and FX rates are immutable — cached permanently in SQLite,
 never refetched. Only fully-elapsed candle periods are stored. All calls are

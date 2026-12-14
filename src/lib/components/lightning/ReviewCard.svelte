@@ -39,12 +39,14 @@
   import { paymentLabel, shortNpub } from '$lib/utils/lightning';
   import { formatInr, formatSats } from '$lib/utils/money';
   import { formatIstDateShort, formatIstFull } from '$lib/utils/time';
+  import type { PriceMarket } from '$lib/types';
 
   let {
     p,
     wallets,
     allowed,
     error = null,
+    market,
     // No default: the page binds into a map whose keys start out undefined.
     selected = $bindable()
   }: {
@@ -52,6 +54,8 @@
     wallets: { id: number; name: string; kind: string; layer: string }[];
     allowed: boolean;
     error?: string | null;
+    /** The market the INR value comes from (sent with the record form). */
+    market: PriceMarket;
     selected?: boolean | undefined;
   } = $props();
 
@@ -158,7 +162,9 @@
           {formatSats(f.amountSats)} + {formatSats(f.feeSats)} fee
         {/if}
         {#if p.inrMinor != null && action !== 'transfer'}
-          {#if f.feeSats > 0}·{/if} ≈ {formatInr(p.inrMinor)} at the time
+          {#if f.feeSats > 0}·{/if} ≈ {formatInr(p.inrMinor)} at the time ({market === 'india'
+            ? 'Indian'
+            : 'global'} price)
         {/if}
       </p>
 
@@ -167,6 +173,7 @@
       {:else}
         <form method="POST" action="?/record" use:enhance={submitting} class="mt-3 space-y-2.5">
           <input type="hidden" name="key" value={p.key} />
+          <input type="hidden" name="market" value={market} />
           <input type="hidden" name="action" value={action ?? ''} />
           <div
             class="inline-flex rounded-md border border-border p-0.5"

@@ -75,6 +75,24 @@
 {#if data.pending.length === 0}
   <p class="mt-6 num text-xs text-muted">— Nothing to review —</p>
 {:else}
+  <div class="mt-4 flex flex-wrap items-center gap-2 text-xs text-muted">
+    <span>Value incoming payments at</span>
+    <div class="flex rounded-md border border-border p-0.5" role="group" aria-label="rate market">
+      {#each [['india', 'Indian exchanges'], ['global', 'Global']] as const as [value, label] (value)}
+        <a
+          href="?market={value}"
+          data-sveltekit-noscroll
+          class="rounded-[4px] px-2 py-0.5 transition-colors duration-100 {data.market === value
+            ? 'bg-surface-2 text-text'
+            : 'text-muted hover:text-text'}"
+          aria-current={data.market === value ? 'true' : undefined}
+        >
+          {label}
+        </a>
+      {/each}
+    </div>
+    <span>prices when they arrived</span>
+  </div>
   {#if selectable.length > 1}
     <form
       method="POST"
@@ -97,6 +115,7 @@
         />
         Select all incoming
       </label>
+      <input type="hidden" name="market" value={data.market} />
       {#each selectedKeys as key (key)}
         <input type="hidden" name="key" value={key} />
       {/each}
@@ -126,6 +145,7 @@
         wallets={data.wallets}
         allowed={data.recordingAllowed && data.wallet != null}
         error={errorFor(p.key)}
+        market={data.market}
         bind:selected={selected[p.key]}
       />
     {/each}

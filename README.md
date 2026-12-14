@@ -32,10 +32,10 @@ See [docs/architecture.md](docs/architecture.md).
   visualization, and CSV export.
 - **Multi-currency** — non-INR amounts convert once at entry with an editable
   fetched rate; the original currency is preserved.
-- **Global or Indian market view** — value the portfolio, its P/L and the
-  chart at the global price or at the Indian-exchange price (CoinDCX), which
-  trades at a premium. Display only: entries, rate lookups and tax always use
-  the global price.
+- **Global or Indian market** — entries whose value comes from the market
+  price use the Indian-exchange price (CoinDCX) by default, or the global one
+  per entry. Separately, view the portfolio, its P/L and the chart at either
+  market. The two never mix inside one figure.
 - **Lightning (optional)** — a receive-only dashboard for your own phoenixd
   node: balance, inbound liquidity and the next top-up's cost, invoices with a
   QR code, every payment with its Lightning Address comment or verified zap

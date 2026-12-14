@@ -91,6 +91,15 @@ const routeFx = (rate = FX) =>
     return json({ base: 'USD', rates });
   });
 
+/** CoinDCX's ticker list with a BTCINR row. */
+const dcxTicker = (inr: number) =>
+  route('api.coindcx.com/exchange/ticker', () =>
+    json([
+      { market: 'ETHINR', last_price: '300000' },
+      { market: 'BTCINR', last_price: String(inr) }
+    ])
+  );
+
 beforeEach(() => {
   db.delete(schema.priceCandles).run();
   db.delete(schema.fxRates).run();
@@ -705,6 +714,84 @@ describe('Indian market', () => {
       failed: true
     });
     expect(settings.getSetting('india_1d_covered')).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Valuing entries at a market (Indian by default)
+// ---------------------------------------------------------------------------
+
+describe('getBtcInrAtMarket', () => {
+  const H = 3600;
+  const dcx1h = (rows: [number, number][]) =>
+    route('public.coindcx.com/market_data/candles', (url) =>
+      url.includes('interval=1h')
+        ? json(rows.map(([t, close]) => ({ close, time: t * 1000 })))
+        : json([])
+    );
+
+  test('the entry market defaults to Indian', () => {
+    expect(settings.getEntryMarket()).toBe('india');
+    settings.setEntryMarket('global');
+    expect(settings.getEntryMarket()).toBe('global');
+  });
+
+  test('global is exactly the existing lookup', async () => {
+    insertLive(5_000_000, 60_000, now());
+    expect(await india.getBtcInrAtMarket(now() - 60, 'global')).toEqual({
+      rate: 5_000_000,
+      source: 'live'
+    });
+  });
+
+  test('within the hour: the Indian live price', async () => {
+    dcxTicker(5_300_000);
+    expect(await india.getBtcInrAtMarket(now() - 60, 'india')).toEqual({
+      rate: 5_300_000,
+      source: 'live-india'
+    });
+  });
+
+  test('earlier: the CoinDCX 1h candle open at that time, then cached', async () => {
+    const ts = floorHour(now()) - 30 * H + 1200; // 20 min into an hour, a day ago
+    dcx1h([
+      [floorHour(ts) - H, 5_200_000],
+      [floorHour(ts), 5_210_000],
+      [floorHour(ts) + H, 5_999_999] // after ts: never used
+    ]);
+    expect(await india.getBtcInrAtMarket(ts, 'india')).toEqual({
+      rate: 5_210_000,
+      source: 'coindcx-1h'
+    });
+    calls = [];
+    expect((await india.getBtcInrAtMarket(ts, 'india'))?.rate).toBe(5_210_000);
+    expect(calls.length).toBe(0);
+    // Stored apart: the global lookup for the same hour does not see it.
+    expect(rates.getDailyCloses(ts - DAY, now()).size).toBe(0);
+  });
+
+  test('no CoinDCX hour → its daily close', async () => {
+    const ts = floorDay(now()) - 10 * DAY + 5 * H;
+    route('public.coindcx.com/market_data/candles', (url) =>
+      url.includes('interval=1d')
+        ? json([{ close: 5_150_000, time: floorDay(ts) * 1000 }])
+        : json([])
+    );
+    expect(await india.getBtcInrAtMarket(ts, 'india')).toEqual({
+      rate: 5_150_000,
+      source: 'coindcx-1d'
+    });
+  });
+
+  test('CoinDCX has nothing → the global rate, labelled as such', async () => {
+    const ts = floorHour(now()) - 30 * H;
+    fail('public.coindcx.com');
+    route('interval=1h', () => json([kline(floorHour(ts), 60_000)]));
+    routeFx();
+    expect(await india.getBtcInrAtMarket(ts, 'india')).toEqual({
+      rate: 60_000 * FX,
+      source: 'binance-1h'
+    });
   });
 });
 

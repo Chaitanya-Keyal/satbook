@@ -3,12 +3,26 @@
   import Select from '$lib/components/Select.svelte';
   import { market, setMarketValue } from '$lib/stores/market.svelte';
   import { setUnitValue, unit } from '$lib/stores/unit.svelte';
+  import type { PriceMarket } from '$lib/types';
   import type { ActionData, PageData } from './$types';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
 
   // The unit store is already hydrated by the layout; the control below reads
   // and writes it directly (setUnitValue POSTs /api/unit).
+
+  // svelte-ignore state_referenced_locally
+  let entryMarket = $state<PriceMarket>(data.entryMarket);
+  function saveEntryMarket(value: PriceMarket) {
+    entryMarket = value;
+    void fetch('/api/market', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ entryMarket: value })
+    }).catch(() => {
+      // the next load shows what was saved
+    });
+  }
 
   let pwSubmitting = $state(false);
   let lnTesting = $state(false);
@@ -72,10 +86,10 @@
 
     <p class="mt-6 text-xs text-muted">
       Market price the portfolio is valued at: its current value, unrealized P/L, wallet values and
-      the chart. Indian exchanges trade at a premium to global ones. This is display only: what you
-      paid and received, tax figures and the rates new entries use stay on the global price. Also
-      flips with <kbd class="rounded border border-border bg-surface-2 px-1 num text-[11px]">m</kbd> or
-      the top-bar toggle.
+      the chart. Indian exchanges trade at a premium to global ones. This only changes what you see;
+      stored entries and tax figures stay as they are. Also flips with <kbd
+        class="rounded border border-border bg-surface-2 px-1 num text-[11px]">m</kbd
+      > or the top-bar toggle.
     </p>
     <div
       class="mt-3 inline-flex rounded-md border border-border p-0.5"
@@ -88,6 +102,32 @@
           aria-pressed={market.value === value}
           onclick={() => setMarketValue(value)}
           class="rounded-[4px] px-3 py-1 text-xs transition-colors duration-100 {market.value ===
+          value
+            ? 'bg-surface-2 text-text'
+            : 'text-muted hover:text-text'}"
+        >
+          {label}
+        </button>
+      {/each}
+    </div>
+
+    <p class="mt-6 text-xs text-muted">
+      Market new entries are valued at when their INR value comes from the market price rather than
+      an amount you know (the entry form's live or backdated rate, and Lightning payments you
+      record). This becomes their cost basis. Each entry and the Lightning review can still switch.
+      Entries in USD or EUR always use the global price.
+    </p>
+    <div
+      class="mt-3 inline-flex rounded-md border border-border p-0.5"
+      role="group"
+      aria-label="entry market"
+    >
+      {#each [['india', 'Indian exchanges'], ['global', 'Global']] as const as [value, label] (value)}
+        <button
+          type="button"
+          aria-pressed={entryMarket === value}
+          onclick={() => saveEntryMarket(value)}
+          class="rounded-[4px] px-3 py-1 text-xs transition-colors duration-100 {entryMarket ===
           value
             ? 'bg-surface-2 text-text'
             : 'text-muted hover:text-text'}"

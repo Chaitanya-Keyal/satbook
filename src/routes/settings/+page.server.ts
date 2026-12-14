@@ -16,7 +16,7 @@ import { npub } from '$lib/server/lightning/zap';
 import { lightningWallet, setLightningWallet } from '$lib/server/lightning/node';
 import { phoenixd } from '$lib/server/lightning/phoenixd';
 import { lastSync } from '$lib/server/lightning/sync';
-import { getUnit } from '$lib/server/settings';
+import { getEntryMarket, getUnit } from '$lib/server/settings';
 import type { Actions, PageServerLoad } from './$types';
 
 const MIN_PASSWORD_LEN = 8;
@@ -25,6 +25,7 @@ export const load: PageServerLoad = async () => {
   const wallets = db.select().from(schema.wallets).all();
   return {
     unit: getUnit(),
+    entryMarket: getEntryMarket(),
     txCount: getLedger().length,
     walletCount: wallets.filter((w) => w.archivedAt == null).length,
     dbPath: process.env.DATABASE_PATH ?? 'data/btc.db',

@@ -9,5 +9,11 @@
 
 <div class="mx-auto max-w-2xl">
   <h1 class="label-caps">new entry</h1>
-  <TxForm mode="create" wallets={data.wallets} live={data.live} {form} />
+  <TxForm
+    mode="create"
+    wallets={data.wallets}
+    live={data.live}
+    entryMarket={data.entryMarket}
+    {form}
+  />
 </div>
