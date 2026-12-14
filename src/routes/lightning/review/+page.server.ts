@@ -16,7 +16,8 @@ import {
 } from '$lib/server/lightning/review';
 import { syncLightning } from '$lib/server/lightning/sync';
 import { npub } from '$lib/server/lightning/zap';
-import type { IncomeKind } from '$lib/types';
+import { getEntryMarket } from '$lib/server/settings';
+import type { IncomeKind, PriceMarket } from '$lib/types';
 import { istInputToUtcSec } from '$lib/utils/time';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -32,7 +33,12 @@ function zapView(r: {
     : null;
 }
 
-export const load: PageServerLoad = async () => {
+/** The market payments are valued at: `?market=` on the page, else the entry default. */
+function marketOf(v: unknown): PriceMarket {
+  return v === 'india' || v === 'global' ? v : getEntryMarket();
+}
+
+export const load: PageServerLoad = async ({ url }) => {
   const st = await lightningState();
   if (st.state === 'off') error(404, 'Lightning is not configured');
   if (st.state === 'invalid') redirect(303, '/lightning');
@@ -40,7 +46,8 @@ export const load: PageServerLoad = async () => {
 
   const node = currentNode();
   const wallet = lightningWallet();
-  const pending = await pendingPayments();
+  const market = marketOf(url.searchParams.get('market'));
+  const pending = await pendingPayments(market);
   const wallets = db
     .select()
     .from(schema.wallets)
@@ -50,6 +57,7 @@ export const load: PageServerLoad = async () => {
     .map((w) => ({ id: w.id, name: w.name, kind: w.kind, layer: w.layer }));
 
   return {
+    market,
     wallet,
     testnet: node != null && !node.mainnet,
     recordingAllowed: node == null || node.mainnet || dev,
@@ -105,7 +113,10 @@ export const actions: Actions = {
           ? 0
           : (intOrNull(str(f, 'senderFeeSats').replace(/[\s,]/g, '')) ?? -1)
     };
-    const res = await recordPayment(key, decision, { allowTestnet: dev });
+    const res = await recordPayment(key, decision, {
+      allowTestnet: dev,
+      market: marketOf(f.get('market'))
+    });
     if (!res.ok) return fail(400, { key, error: res.error });
     return { recorded: res.id };
   },
@@ -131,11 +142,13 @@ export const actions: Actions = {
   },
 
   donations: async ({ request }) => {
-    const keys = (await request.formData()).getAll('key').filter((k) => typeof k === 'string');
+    const f = await request.formData();
+    const market = marketOf(f.get('market'));
+    const keys = f.getAll('key').filter((k) => typeof k === 'string');
     const errors: string[] = [];
     let recorded = 0;
     for (const key of keys as string[]) {
-      const res = await recordAsSuggested(key, 'donation', { allowTestnet: dev });
+      const res = await recordAsSuggested(key, 'donation', { allowTestnet: dev, market });
       if (res.ok) recorded++;
       else errors.push(res.error);
     }

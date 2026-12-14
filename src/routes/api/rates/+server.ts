@@ -1,5 +1,7 @@
 import { json } from '@sveltejs/kit';
-import { getBtcInrAt, getFxToInrAt } from '$lib/server/rates';
+import { getFxToInrAt } from '$lib/server/rates';
+import { getBtcInrAtMarket } from '$lib/server/rates/india';
+import { getEntryMarket } from '$lib/server/settings';
 import type { RateLookupPayload } from '$lib/types';
 import type { RequestHandler } from './$types';
 
@@ -13,9 +15,16 @@ export const GET: RequestHandler = async ({ url }) => {
   if (fiat !== 'INR' && fiat !== 'USD' && fiat !== 'EUR')
     return json({ error: 'fiat must be INR, USD or EUR' }, { status: 400 });
 
-  let btc: Awaited<ReturnType<typeof getBtcInrAt>> = null;
+  // The market an entry is valued at: `?market=`, else the default (Indian).
+  // Indian exchanges quote INR only, so an entry in USD or EUR always uses
+  // the global price, converted at the ECB rate.
+  const asked = url.searchParams.get('market');
+  const wanted = asked === 'india' || asked === 'global' ? asked : getEntryMarket();
+  const market = fiat === 'INR' ? wanted : 'global';
+
+  let btc: Awaited<ReturnType<typeof getBtcInrAtMarket>> = null;
   try {
-    btc = await getBtcInrAt(ts);
+    btc = await getBtcInrAtMarket(ts, market);
   } catch {
     return json({ error: 'timestamp is in the future' }, { status: 400 });
   }
@@ -24,6 +33,7 @@ export const GET: RequestHandler = async ({ url }) => {
   const payload: RateLookupPayload = {
     btcInr: btc?.rate ?? null,
     btcInrSource: btc?.source ?? null,
+    market,
     fxToInr: fx?.rate ?? null,
     fxSource: fx?.source ?? null,
     fxDate: fx?.date ?? null

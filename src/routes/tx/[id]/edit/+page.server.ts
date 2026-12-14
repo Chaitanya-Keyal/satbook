@@ -4,6 +4,8 @@ import { draftFromFormData } from '$lib/components/tx-form/draft';
 import { db, schema } from '$lib/server/db';
 import { getLedger, updateTx } from '$lib/server/ledger';
 import { getLivePrice } from '$lib/server/rates';
+import { getIndiaLivePrice } from '$lib/server/rates/india';
+import { getEntryMarket } from '$lib/server/settings';
 import type { Actions, PageServerLoad } from './$types';
 
 function findTx(idRaw: string) {
@@ -33,16 +35,19 @@ export const load: PageServerLoad = async ({ params }) => {
     }
   }
 
-  // Always the global price: the Indian-market view never values an entry.
+  // Seeds the rate field before the form's first lookup lands: INR at the
+  // entry market's live price (Indian unless switched), USD at the global one.
+  const entryMarket = getEntryMarket();
   let live: { btcInr: number; btcUsd: number } | null = null;
   try {
-    const p = await getLivePrice();
-    live = { btcInr: p.btcInr, btcUsd: p.btcUsd };
+    const g = await getLivePrice();
+    const inr = entryMarket === 'india' ? await getIndiaLivePrice().catch(() => null) : null;
+    live = { btcInr: inr?.btcInr ?? g.btcInr, btcUsd: g.btcUsd };
   } catch {
     live = null;
   }
 
-  return { tx, wallets, live };
+  return { tx, wallets, live, entryMarket };
 };
 
 export const actions: Actions = {

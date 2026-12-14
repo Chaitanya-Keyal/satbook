@@ -275,15 +275,15 @@ afterAll(() => {
     delete process.env[k];
 });
 
-const pendingKeys = async () => (await review.pendingPayments()).map((p) => p.row.key);
+const pendingKeys = async () => (await review.pendingPayments('global')).map((p) => p.row.key);
 const byNote = async (text: string) =>
-  (await review.pendingPayments()).find(
+  (await review.pendingPayments('global')).find(
     (p) => p.row.comment === text || p.row.description === text
   )!;
 
 describe('review inbox', () => {
   test('lists what is not in the ledger; paired purchases never show up', async () => {
-    const pending = await review.pendingPayments();
+    const pending = await review.pendingPayments('global');
     // 6 incoming + sweep + payment out; both auto_liquidity records are paired
     expect(pending).toHaveLength(8);
     expect(pending.every((p) => p.row.subType !== 'auto_liquidity')).toBe(true);
@@ -301,7 +301,7 @@ describe('review inbox', () => {
     const res = await review.recordPayment(
       p.row.key,
       { action: 'income' },
-      { allowTestnet: false }
+      { allowTestnet: false, market: 'global' }
     );
     expect(res.ok).toBe(false);
     db.update(schema.settings)
@@ -315,7 +315,7 @@ describe('review inbox', () => {
     const t = await review.recordPayment(
       boot.row.key,
       { action: 'transfer', otherWalletId: created.wallets[2], senderFeeSats: 124 },
-      { allowTestnet: false }
+      { allowTestnet: false, market: 'global' }
     );
     // The phone wallet has nothing, so the engine refuses the transfer out of it.
     expect(t.ok).toBe(false);
@@ -340,13 +340,21 @@ describe('review inbox', () => {
     const ok = await review.recordPayment(
       boot.row.key,
       { action: 'transfer', otherWalletId: created.wallets[2], senderFeeSats: 124 },
-      { allowTestnet: false }
+      { allowTestnet: false, market: 'global' }
     );
     expect(ok.ok).toBe(true);
 
-    const topUp = (await review.pendingPayments()).find((p) => p.row.requestedSat === 40_000)!;
+    const topUp = (await review.pendingPayments('global')).find(
+      (p) => p.row.requestedSat === 40_000
+    )!;
     expect(
-      (await review.recordPayment(topUp.row.key, { action: 'income' }, { allowTestnet: false })).ok
+      (
+        await review.recordPayment(
+          topUp.row.key,
+          { action: 'income' },
+          { allowTestnet: false, market: 'global' }
+        )
+      ).ok
     ).toBe(true);
     const rows = getLedger().filter((r) => r.source === review.IMPORT_SOURCE);
     const income = rows.find((r) => r.type === 'INCOME')!;
@@ -359,13 +367,19 @@ describe('review inbox', () => {
   test('recording twice is refused; the payment leaves the inbox', async () => {
     const p = await byNote('Thanks for the open-source work');
     expect(
-      (await review.recordPayment(p.row.key, { action: 'income' }, { allowTestnet: false })).ok
+      (
+        await review.recordPayment(
+          p.row.key,
+          { action: 'income' },
+          { allowTestnet: false, market: 'global' }
+        )
+      ).ok
     ).toBe(true);
     expect(await pendingKeys()).not.toContain(p.row.key);
     const again = await review.recordPayment(
       p.row.key,
       { action: 'income' },
-      { allowTestnet: false }
+      { allowTestnet: false, market: 'global' }
     );
     expect(again.ok).toBe(false);
   });
@@ -405,12 +419,15 @@ describe('review inbox', () => {
   });
 
   test('ignore and restore; the bulk donation records with the suggested fields', async () => {
-    const zap = (await review.pendingPayments()).find((p) => p.row.zapVerified === true)!;
+    const zap = (await review.pendingPayments('global')).find((p) => p.row.zapVerified === true)!;
     expect(review.setIgnored([zap.row.key], true)).toBe(1);
     expect(await pendingKeys()).not.toContain(zap.row.key);
     expect(review.ignoredPayments().map((r) => r.key)).toContain(zap.row.key);
     expect(review.setIgnored([zap.row.key], false)).toBe(1);
-    const res = await review.recordAsSuggested(zap.row.key, 'donation', { allowTestnet: false });
+    const res = await review.recordAsSuggested(zap.row.key, 'donation', {
+      allowTestnet: false,
+      market: 'global'
+    });
     expect(res.ok).toBe(true);
     const tx = getLedger().find((r) => r.id === (res as { id: number }).id)!;
     expect(tx.counterparty).toMatch(/^npub1/);

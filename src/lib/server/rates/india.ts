@@ -1,18 +1,20 @@
 // The Indian-market price: what BTC trades for on Indian exchanges, at a
-// premium to global venues. It only feeds the "Indian market" view of the
-// portfolio (value, P/L, chart). Transaction values, the rates new entries
-// look up and every tax figure stay on the global convention in ./index.ts,
-// which never reads anything stored here.
+// premium to global venues. Two uses: the "Indian market" view of the
+// portfolio (value, P/L, chart), and the rate new entries are valued at when
+// their INR value comes from the market (getBtcInrAtMarket; Indian by
+// default, switchable per entry). The global lookups in ./index.ts never read
+// anything stored here.
 
-import type { LivePricePayload, PriceMarket } from '../../types';
+import type { LivePricePayload, PriceMarket, RateSource } from '../../types';
 import { getSetting, setSetting } from '../settings';
 import * as cache from './cache';
 import { _resetBackground, _settled, inBackground } from './background';
 import { pause, paused, resume } from './cooldown';
-import { getLivePrice, getUsdInrNow } from './index';
+import { getBtcInrAt, getLivePrice, getUsdInrNow } from './index';
 import * as coindcx from './providers/coindcx';
 import * as wazirx from './providers/wazirx';
 
+const HOUR = 3600;
 const DAY = 86400;
 const LIVE_TTL_SEC = 300;
 const LIVE_KEY = 'india_live_price';
@@ -48,11 +50,16 @@ export function getIndiaLiveRow(): Row | null {
   return lastRow();
 }
 
+/** The Indian live BTC/INR row, refreshed when older than the TTL (null if none ever). */
+async function liveRow(now: number): Promise<Row | null> {
+  const row = lastRow();
+  if (row && now - row.fetchedAt < LIVE_TTL_SEC) return row;
+  return paused(LIVE) ? row : ((await refresh(now)) ?? row);
+}
+
 export async function getIndiaLivePrice(): Promise<LivePricePayload> {
   const now = cache.nowSec();
-  let row = lastRow();
-  if (!(row && now - row.fetchedAt < LIVE_TTL_SEC) && !paused(LIVE))
-    row = (await refresh(now)) ?? row;
+  const row = await liveRow(now);
   if (!row) throw new Error('Indian market price unavailable: CoinDCX and WazirX both failed');
   return {
     btcInr: row.btcInr,
@@ -92,6 +99,59 @@ async function usdOf(btcInr: number): Promise<number> {
   const global = cache.getLiveRow();
   if (global && global.btcUsd > 0) return btcInr / (global.btcInr / global.btcUsd);
   throw new Error('Indian market price: no USD/INR rate to convert with');
+}
+
+// ---------------------------------------------------------------------------
+// Rate at a time (valuing entries)
+// ---------------------------------------------------------------------------
+
+/**
+ * BTC/INR at `ts` on `market`, for valuing an entry. Indian: the live price
+ * within the last hour, else the CoinDCX 1h candle open at `ts` (or up to two
+ * before it), else its 1d candle. Where CoinDCX has nothing (before its
+ * history, or while it is down) this falls back to the global rate, and the
+ * returned source says so.
+ */
+export async function getBtcInrAtMarket(
+  ts: number,
+  market: PriceMarket
+): Promise<{ rate: number; source: RateSource } | null> {
+  if (market === 'global') return getBtcInrAt(ts);
+  const now = cache.nowSec();
+  if (ts > now + 300) throw new Error(`getBtcInrAtMarket: future timestamp ${ts} rejected`);
+
+  if (now - ts < HOUR) {
+    // Only the INR price matters here, so no USD rate is needed.
+    const live = await liveRow(now);
+    if (live && now - live.fetchedAt < LIVE_TTL_SEC)
+      return { rate: live.btcInr, source: 'live-india' };
+  }
+
+  const hour = Math.floor(ts / HOUR) * HOUR;
+  const cachedHour = cache.getCandleWalkback('1h', hour, 2, cache.INDIA_PAIR);
+  if (cachedHour) return { rate: cachedHour.close, source: 'coindcx-1h' };
+  const hours = await coindcx.fetchCandles('1h', (hour - 6 * HOUR) * 1000, (hour + HOUR) * 1000);
+  if (hours != null && hours.length > 0) {
+    cache.persistElapsedCandles('1h', 'coindcx', hours, now, cache.INDIA_PAIR);
+    const best = hours
+      .filter((c) => c.periodStart <= ts && c.periodStart >= hour - 2 * HOUR)
+      .sort((a, b) => b.periodStart - a.periodStart)[0];
+    if (best) return { rate: best.close, source: 'coindcx-1h' };
+  }
+
+  const day = Math.floor(ts / DAY) * DAY;
+  const cachedDay = cache.getCandle('1d', day, cache.INDIA_PAIR);
+  if (cachedDay) return { rate: cachedDay.close, source: 'coindcx-1d' };
+  if (day + DAY <= now) {
+    const days = await coindcx.fetchCandles('1d', day * 1000, day * 1000);
+    const hit = days?.find((c) => c.periodStart === day);
+    if (hit) {
+      cache.persistElapsedCandles('1d', 'coindcx', [hit], now, cache.INDIA_PAIR);
+      return { rate: hit.close, source: 'coindcx-1d' };
+    }
+  }
+
+  return getBtcInrAt(ts);
 }
 
 // ---------------------------------------------------------------------------

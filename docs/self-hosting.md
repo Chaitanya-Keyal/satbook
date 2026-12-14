@@ -311,8 +311,9 @@ bundled.
     so a provider can see when you transacted, but never how much.
 - **INR exchange rates:** Frankfurter (ECB reference rates), with the
   fawazahmed0 currency API on jsDelivr and Cloudflare Pages as fallbacks.
-- **Indian-exchange prices, only while the Indian-market view is on:** CoinDCX
-  (live price and daily closes), with WazirX as the live fallback.
+- **Indian-exchange prices:** CoinDCX (live price, 1h and daily candles), with
+  WazirX as the live fallback. Used to value entries when the entry market is
+  Indian (the default) and for the Indian display market.
 - **Block explorers:**
   - A txid you paste into the entry form is looked up on blockstream.info, then
     mempool.emzy.de, then mempool.space. So is every on-chain txid that

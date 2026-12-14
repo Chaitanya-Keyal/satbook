@@ -26,13 +26,17 @@ export interface CandleHit {
   source: string;
 }
 
-export function getCandle(interval: '1h' | '1d', periodStart: number): CandleHit | null {
+export function getCandle(
+  interval: '1h' | '1d',
+  periodStart: number,
+  pair = PAIR
+): CandleHit | null {
   const row = db
     .select()
     .from(schema.priceCandles)
     .where(
       and(
-        eq(schema.priceCandles.pair, PAIR),
+        eq(schema.priceCandles.pair, pair),
         eq(schema.priceCandles.interval, interval),
         eq(schema.priceCandles.periodStart, periodStart)
       )
@@ -45,11 +49,12 @@ export function getCandle(interval: '1h' | '1d', periodStart: number): CandleHit
 export function getCandleWalkback(
   interval: '1h' | '1d',
   periodStart: number,
-  stepsBack: number
+  stepsBack: number,
+  pair = PAIR
 ): CandleHit | null {
   const step = INTERVAL_SEC[interval];
   for (let i = 0; i <= stepsBack; i++) {
-    const hit = getCandle(interval, periodStart - i * step);
+    const hit = getCandle(interval, periodStart - i * step, pair);
     if (hit) return hit;
   }
   return null;

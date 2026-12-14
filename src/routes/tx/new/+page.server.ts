@@ -3,6 +3,8 @@ import { draftFromFormData, withdrawalFromFormData } from '$lib/components/tx-fo
 import { db, schema } from '$lib/server/db';
 import { createTx, createTxPair } from '$lib/server/ledger';
 import { getLivePrice } from '$lib/server/rates';
+import { getIndiaLivePrice } from '$lib/server/rates/india';
+import { getEntryMarket } from '$lib/server/settings';
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async () => {
@@ -14,17 +16,19 @@ export const load: PageServerLoad = async () => {
     .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id)
     .map((w) => ({ id: w.id, name: w.name, kind: w.kind, layer: w.layer }));
 
-  // Seed for the triad's initial rate prefill — decoration, never blocking.
-  // Always the global price: the Indian-market view never values an entry.
+  // Seeds the rate field before the form's first lookup lands: INR at the
+  // entry market's live price (Indian unless switched), USD at the global one.
+  const entryMarket = getEntryMarket();
   let live: { btcInr: number; btcUsd: number } | null = null;
   try {
-    const p = await getLivePrice();
-    live = { btcInr: p.btcInr, btcUsd: p.btcUsd };
+    const g = await getLivePrice();
+    const inr = entryMarket === 'india' ? await getIndiaLivePrice().catch(() => null) : null;
+    live = { btcInr: inr?.btcInr ?? g.btcInr, btcUsd: g.btcUsd };
   } catch {
     live = null;
   }
 
-  return { wallets, live };
+  return { wallets, live, entryMarket };
 };
 
 export const actions: Actions = {

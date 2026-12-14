@@ -15,6 +15,7 @@
     IncomeKind,
     RefKind,
     PreviewPayload,
+    PriceMarket,
     RateLookupPayload,
     RateSource,
     Tx,
@@ -53,12 +54,15 @@
     tx: txProp = null,
     wallets,
     live: liveProp = null,
+    entryMarket = 'india',
     form = null
   }: {
     mode: 'create' | 'edit';
     tx?: Tx | null;
     wallets: { id: number; name: string; kind: WalletKind; layer: WalletLayer }[];
     live?: { btcInr: number; btcUsd: number } | null;
+    /** The market a market-sourced INR rate comes from unless switched here. */
+    entryMarket?: PriceMarket;
     form?: { errors?: string[]; saved?: boolean; id?: number } | null;
   } = $props();
 
@@ -351,6 +355,12 @@
     switch (src) {
       case 'live':
         return 'live price';
+      case 'live-india':
+        return 'Indian live price';
+      case 'coindcx-1h':
+        return 'CoinDCX 1h close';
+      case 'coindcx-1d':
+        return 'CoinDCX daily close';
       case 'binance-1h':
         return 'Binance 1h close';
       case 'binance-1d':
@@ -366,6 +376,7 @@
     }
   }
 
+  // svelte-ignore state_referenced_locally
   let rateChip = $state<string | null>(
     tx
       ? tx.rateSource
@@ -374,17 +385,42 @@
           : `${sourceName(tx.rateSource)} · saved`
         : null
       : live != null && (initialCurrency === 'INR' || initialCurrency === 'USD')
-        ? 'live price'
+        ? initialCurrency === 'INR' && entryMarket === 'india'
+          ? 'Indian live price'
+          : 'live price'
         : null
   );
+  // svelte-ignore state_referenced_locally
   let rateProvenance = $state<RateSource | null>(
     tx
       ? tx.rateSource && tx.rateSource !== 'manual'
         ? (tx.rateSource as RateSource)
         : null
       : live != null && (initialCurrency === 'INR' || initialCurrency === 'USD')
-        ? 'live'
+        ? initialCurrency === 'INR' && entryMarket === 'india'
+          ? 'live-india'
+          : 'live'
         : null
+  );
+
+  // Which market a market-sourced INR rate comes from. A saved entry keeps the
+  // market its rate came from; a new one starts on the entry market (Indian
+  // unless switched in Settings). USD and EUR rates are always global.
+  const INDIAN_SOURCES: readonly string[] = ['live-india', 'coindcx-1h', 'coindcx-1d'];
+  const GLOBAL_SOURCES: readonly string[] = [
+    'live',
+    'binance-1h',
+    'binance-1d',
+    'coinbase-1d',
+    'coingecko-1d'
+  ];
+  // svelte-ignore state_referenced_locally
+  let rateMarket = $state<PriceMarket>(
+    tx?.rateSource && INDIAN_SOURCES.includes(tx.rateSource)
+      ? 'india'
+      : tx?.rateSource && GLOBAL_SOURCES.includes(tx.rateSource)
+        ? 'global'
+        : entryMarket
   );
   let rateFailed = $state(false);
   let ratePending = $state(false);
@@ -408,6 +444,12 @@
     switch (src) {
       case 'live':
         return 'live price';
+      case 'live-india':
+        return 'Indian live price';
+      case 'coindcx-1h':
+        return `CoinDCX 1h close · ${formatIstFull(forTs)}`;
+      case 'coindcx-1d':
+        return `CoinDCX daily · ${formatIstDateShort(forTs)}`;
       case 'binance-1h':
         return `Binance 1h close · ${formatIstFull(forTs)}`;
       case 'binance-1d':
@@ -434,7 +476,7 @@
     ratePending = true;
     if (fxUntouched) fx.state = 'pending';
     try {
-      const res = await fetch(`/api/rates?ts=${forTs}&fiat=${cur}`);
+      const res = await fetch(`/api/rates?ts=${forTs}&fiat=${cur}&market=${rateMarket}`);
       if (mySeq !== ratesSeq) return;
       if (!res.ok) throw new Error(String(res.status));
       const p = (await res.json()) as RateLookupPayload;
@@ -498,9 +540,9 @@
   let ratesTimer: ReturnType<typeof setTimeout> | undefined;
   let prevRateKey: string | null = null;
   $effect(() => {
-    const key = `${ts}|${currency}`;
+    const key = `${ts}|${currency}|${rateMarket}`;
     if (key === prevRateKey) return;
-    const tsOnly = prevRateKey != null && prevRateKey.endsWith(`|${currency}`);
+    const tsOnly = prevRateKey != null && prevRateKey.endsWith(`|${currency}|${rateMarket}`);
     prevRateKey = key;
     clearTimeout(ratesTimer);
     ratesTimer = setTimeout(() => void refreshRates(), tsOnly ? 600 : 0);
@@ -1210,6 +1252,33 @@
         fiatError={showErr('fiat')}
         fxError={showErr('fx')}
       />
+      {#if currency === 'INR'}
+        <div class="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted">
+          <span>Market rate from</span>
+          <div
+            class="flex rounded-md border border-border p-0.5"
+            role="group"
+            aria-label="rate market"
+          >
+            {#each [['india', 'Indian exchanges'], ['global', 'Global']] as const as [value, label] (value)}
+              <button
+                type="button"
+                class="rounded-[4px] px-2 py-0.5 transition-colors duration-100 {rateMarket ===
+                value
+                  ? 'bg-surface-2 text-text'
+                  : 'text-muted hover:text-text'}"
+                aria-pressed={rateMarket === value}
+                onclick={() => (rateMarket = value)}
+              >
+                {label}
+              </button>
+            {/each}
+          </div>
+          {#if rateOffMarket}
+            <span>· your rate is kept; use “market rate” to switch it</span>
+          {/if}
+        </div>
+      {/if}
       {#if type === 'INCOME'}
         <p class="mt-2 text-[11px] text-muted">
           INR value at receipt becomes this lot's cost basis.

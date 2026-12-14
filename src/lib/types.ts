@@ -19,7 +19,17 @@ export type RefKind = 'onchain' | 'lightning';
  */
 export type IncomeKind = 'donation' | 'grant' | 'income';
 export type RateSource =
-  'manual' | 'live' | 'binance-1h' | 'binance-1d' | 'coinbase-1d' | 'coingecko-1d' | 'sheet-import';
+  | 'manual'
+  | 'live'
+  | 'binance-1h'
+  | 'binance-1d'
+  | 'coinbase-1d'
+  | 'coingecko-1d'
+  | 'sheet-import'
+  // Indian-exchange prices (CoinDCX, or WazirX for live)
+  | 'live-india'
+  | 'coindcx-1h'
+  | 'coindcx-1d';
 
 export interface Wallet {
   id: number;
@@ -158,6 +168,8 @@ export interface LivePricePayload {
 export interface RateLookupPayload {
   btcInr: number | null;
   btcInrSource: RateSource | null;
+  /** The market btcInr comes from (Indian prices exist for INR only). */
+  market: PriceMarket;
   fxToInr: number | null;
   fxSource: string | null;
   fxDate: string | null;

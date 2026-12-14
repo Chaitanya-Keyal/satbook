@@ -37,6 +37,19 @@ export function setMarket(market: PriceMarket): void {
   setSetting('price_market', market);
 }
 
+/**
+ * The market new entries are valued at when their rate comes from the market
+ * rather than a known fiat amount. Indian by default; a form can switch one
+ * entry to global. Separate from the display market above.
+ */
+export function getEntryMarket(): PriceMarket {
+  return getSetting('entry_market') === 'global' ? 'global' : 'india';
+}
+
+export function setEntryMarket(market: PriceMarket): void {
+  setSetting('entry_market', market);
+}
+
 export function getPasswordHash(): string | null {
   return getSetting('password_hash');
 }
