@@ -256,7 +256,7 @@ the suggestion is:
 - **Round sats** (whole hundreds): the entry market's price, Indian unless
   changed in Settings.
 - **Round dollars:** if the sats were worth about a round dollar amount at the
-  global price ($5, $20, $100…, within 1.5%), that amount, converted at the ECB
+  global price ($0.10, $5, $20, $100…, within 1.5%), that amount, converted at the ECB
   rate for the day. No BTC price is involved.
 - **Neither:** the entry market's price.
 

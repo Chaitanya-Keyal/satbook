@@ -43,6 +43,12 @@ describe('suggestValuation', () => {
     expect(suggestValuation(1_921, BTC_USD, 'global').value).toBe('global');
   });
 
+  test('small zaps in cents count too', () => {
+    const { value } = suggestValuation(126, BTC_USD, 'india');
+    expect(value).toEqual({ currency: 'USD', minor: 10 });
+    expect(toChoice(value).amount).toBe('0.10');
+  });
+
   test('roundUsdMinor answers in cents', () => {
     expect(roundUsdMinor(125_001, BTC_USD)).toBe(10_000);
     expect(roundUsdMinor(1, BTC_USD)).toBeNull();

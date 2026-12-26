@@ -23,10 +23,10 @@ export interface ValueChoice {
 
 export type SuggestionReason = 'round-sats' | 'round-usd' | null;
 
-/** Dollar amounts people pick, from tips to large donations. */
+/** Dollar amounts people pick, from small zaps to large donations. */
 const USD_AMOUNTS = [
-  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 21, 25, 30, 40, 50, 60, 75, 80, 100, 150, 200, 250, 300,
-  400, 500, 750, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 10_000
+  0.1, 0.2, 0.25, 0.5, 0.75, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 21, 25, 30, 40, 50, 60, 75, 80,
+  100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 10_000
 ];
 /**
  * How far a payment's worth may be from such an amount: the payer's wallet used
@@ -41,7 +41,7 @@ export const isRoundSats = (sats: number) => sats > 0 && sats % 100 === 0;
 export function roundUsdMinor(sats: number, btcUsd: number): number | null {
   const usd = (sats * btcUsd) / 1e8;
   const hit = USD_AMOUNTS.find((a) => Math.abs(usd - a) <= a * USD_TOLERANCE);
-  return hit == null ? null : hit * 100;
+  return hit == null ? null : Math.round(hit * 100);
 }
 
 /**
@@ -63,7 +63,11 @@ export function suggestValuation(
 export function toChoice(v: Valuation): ValueChoice {
   return typeof v === 'string'
     ? { by: v, currency: 'USD', amount: '' }
-    : { by: 'amount', currency: v.currency, amount: String(v.minor / 100) };
+    : {
+        by: 'amount',
+        currency: v.currency,
+        amount: (v.minor / 100).toFixed(v.minor % 100 ? 2 : 0)
+      };
 }
 
 /** The valuation a choice stands for, or null while its amount is not usable. */
