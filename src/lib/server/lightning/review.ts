@@ -2,13 +2,23 @@
 // writes that settle them — record (through createTx, so every rule a hand
 // entry meets applies), link to a row entered by hand, or ignore.
 
-import type { PriceMarket } from '../../types';
+import type { PriceMarket, RateSource } from '../../types';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { db, schema } from '../db';
 import { createTx } from '../ledger';
+import { getFxToInrAt } from '../rates';
 import { getBtcInrAtMarket } from '../rates/india';
-import { mulDivRound, SATS_PER_BTC } from '../../utils/money';
-import { type Decision, draftFor, type StoredPayment, type Suggestion, suggest } from './classify';
+import { getEntryMarket } from '../settings';
+import { type SuggestionReason, suggestValuation, type Valuation } from '../../utils/valuation';
+import {
+  type Decision,
+  draftFor,
+  inrMinor,
+  type StoredPayment,
+  type Suggestion,
+  suggest,
+  type Worth
+} from './classify';
 import { importKeyFor, ledgerLinks, lightningWallet } from './node';
 import { lastSync } from './sync';
 
@@ -25,8 +35,15 @@ export interface LinkCandidate {
 export interface PendingPayment {
   row: StoredPayment;
   suggestion: Suggestion;
-  /** INR value of the suggested amount at the payment's time, if a rate exists. */
-  inrMinor: number | null;
+  /** INR value of the amount at each market's price when it arrived, if known. */
+  inrAt: Record<PriceMarket, number | null>;
+  /** CoinDCX had no price for that time, so `inrAt.india` is the global one. */
+  indiaFellBack: boolean;
+  /** INR per USD that day, to preview a dollar amount. */
+  usdInr: number | null;
+  /** What to value it at unless changed, and why. */
+  value: Valuation;
+  valueReason: SuggestionReason;
   candidates: LinkCandidate[];
 }
 
@@ -77,28 +94,46 @@ function linkCandidates(p: StoredPayment, s: Suggestion): LinkCandidate[] {
     .map(({ importKey: _, ...r }) => r);
 }
 
-/** Pending payments, with their INR value at `market`'s price when they arrived. */
-export async function pendingPayments(market: PriceMarket): Promise<PendingPayment[]> {
+const rateAt = (ts: number, market: PriceMarket) => getBtcInrAtMarket(ts, market).catch(() => null);
+const INDIAN: readonly RateSource[] = ['live-india', 'coindcx-1h', 'coindcx-1d'];
+
+/**
+ * Pending payments, each with what it was worth when it arrived and a suggested
+ * valuation; `market` is the price suggested when no fiat amount fits.
+ */
+export async function pendingPayments(
+  market: PriceMarket = getEntryMarket()
+): Promise<PendingPayment[]> {
   const node = currentNode();
   if (!node) return [];
   const out: PendingPayment[] = [];
   for (const row of unsettled(node.nodeId)) {
     const suggestion = suggest(row);
-    let inrMinor: number | null = null;
-    if (suggestion.actions.length > 0) {
-      try {
-        const hit = await getBtcInrAtMarket(row.completedAt, market);
-        if (hit)
-          inrMinor = mulDivRound(
-            Math.round(hit.rate * 100),
-            suggestion.figures.amountSats,
-            SATS_PER_BTC
-          );
-      } catch {
-        inrMinor = null;
-      }
-    }
-    out.push({ row, suggestion, inrMinor, candidates: linkCandidates(row, suggestion) });
+    const recordable = suggestion.actions.length > 0;
+    const sats = suggestion.figures.amountSats;
+    const global = recordable ? await rateAt(row.completedAt, 'global') : null;
+    const india = recordable ? await rateAt(row.completedAt, 'india') : null;
+    const usdInr = recordable
+      ? ((await getFxToInrAt('USD', row.completedAt).catch(() => null))?.rate ?? null)
+      : null;
+    // Only someone paying in picks the amount; a payment out was priced by the payee.
+    const { value, reason } =
+      row.direction === 'in'
+        ? suggestValuation(sats, global && usdInr ? global.rate / usdInr : null, market)
+        : { value: market, reason: null };
+    out.push({
+      row,
+      suggestion,
+      inrAt: {
+        india: india && inrMinor(india.rate, sats),
+        global: global && inrMinor(global.rate, sats)
+      },
+      indiaFellBack: india != null && !INDIAN.includes(india.source),
+      usdInr,
+      value,
+      valueReason: reason,
+      candidates: linkCandidates(row, suggestion)
+    });
   }
   return out;
 }
@@ -132,6 +167,27 @@ function findPending(key: string): StoredPayment | { error: string } {
   return row;
 }
 
+/** What the payment was worth under `value`, or why that cannot be told yet. */
+async function worthOf(ts: number, value: Valuation): Promise<Worth | { error: string }> {
+  if (typeof value === 'string')
+    return (
+      (await rateAt(ts, value)) ?? {
+        error: 'no BTC/INR rate for this time yet — try again later, or enter the amount'
+      }
+    );
+  if (value.currency === 'INR') return { ...value, fxRateToInr: 1 };
+  const fx = await getFxToInrAt('USD', ts).catch(() => null);
+  return fx
+    ? { ...value, fxRateToInr: fx.rate }
+    : { error: 'no USD/INR rate for this day yet — try again later, or enter the amount in ₹' };
+}
+
+export interface RecordOptions {
+  allowTestnet: boolean;
+  /** What to value it at: the entry market's price unless given. */
+  value?: Valuation;
+}
+
 /**
  * Write the ledger row for one payment. Test-network payments are refused
  * unless `allowTestnet` (dev servers), so they can never reach a real ledger.
@@ -139,7 +195,7 @@ function findPending(key: string): StoredPayment | { error: string } {
 export async function recordPayment(
   key: string,
   decision: Decision,
-  opts: { allowTestnet: boolean; market: PriceMarket }
+  opts: RecordOptions
 ): Promise<Result> {
   const node = currentNode();
   if (node && !node.mainnet && !opts.allowTestnet)
@@ -149,13 +205,9 @@ export async function recordPayment(
     return { ok: false, error: 'choose the wallet that stands for the node in Settings' };
   const row = findPending(key);
   if ('error' in row) return { ok: false, error: row.error };
-  const hit = await getBtcInrAtMarket(row.completedAt, opts.market).catch(() => null);
-  if (!hit) return { ok: false, error: 'no BTC/INR rate for this time yet — try again later' };
-  const built = draftFor(row, decision, {
-    nodeWalletId: wallet.id,
-    rate: hit.rate,
-    rateSource: hit.source
-  });
+  const worth = await worthOf(row.completedAt, opts.value ?? getEntryMarket());
+  if ('error' in worth) return { ok: false, error: worth.error };
+  const built = draftFor(row, decision, { nodeWalletId: wallet.id, worth });
   if (!built.ok) return { ok: false, error: built.error };
   const res = createTx(built.draft, { source: IMPORT_SOURCE, importKey: importKeyFor(row.key) });
   return res.ok ? { ok: true, id: res.id } : { ok: false, error: res.errors.join('; ') };
@@ -205,11 +257,11 @@ export function ignoreBefore(ts: number): number {
   return setIgnored(keys, true);
 }
 
-/** Record a payment exactly as suggested, as income of `kind` (the bulk action). */
+/** Record a payment with its suggested sender and note, as income of `kind` (the bulk action). */
 export async function recordAsSuggested(
   key: string,
   kind: 'donation' | 'grant' | 'income',
-  opts: { allowTestnet: boolean; market: PriceMarket }
+  opts: RecordOptions
 ): Promise<Result> {
   const row = findPending(key);
   if ('error' in row) return { ok: false, error: row.error };

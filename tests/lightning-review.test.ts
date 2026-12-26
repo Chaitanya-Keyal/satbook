@@ -44,7 +44,7 @@ const row = (over: Partial<Row>): Row => ({
   syncedAt: 1_700_000_000,
   ...over
 });
-const CTX = { nodeWalletId: 10, rate: 7_000_000, rateSource: 'binance-1h' };
+const CTX = { nodeWalletId: 10, worth: { rate: 7_000_000, source: 'binance-1h' } };
 
 describe('figures', () => {
   test('incoming without a fee: the amount received', () => {
@@ -201,6 +201,44 @@ describe('draftFor', () => {
   });
 });
 
+describe('draftFor with the amount the payer named', () => {
+  test('dollars: kept as entered, INR at that day’s rate, no BTC price', () => {
+    const res = draftFor(
+      row({ amountSat: 6_251, requestedSat: 6_251 }),
+      { action: 'income' },
+      { nodeWalletId: 10, worth: { currency: 'USD', minor: 500, fxRateToInr: 90.5 } }
+    );
+    expect(res.ok && res.draft).toMatchObject({
+      amountSats: 6_251,
+      fiatCurrency: 'USD',
+      fiatAmountMinor: 500,
+      fxRateToInr: 90.5,
+      inrValueMinor: 45_250,
+      rateSource: 'manual',
+      feeInrValueMinor: null
+    });
+    const draft = res.ok ? res.draft : {};
+    expect(draft.enteredRate).toBeCloseTo(79_987.2, 1);
+    expect(draft.btcUsdRate).toBe(draft.enteredRate);
+  });
+
+  test('rupees, with a fee taken on arrival valued at the same implied rate', () => {
+    const res = draftFor(
+      row({ amountSat: 30_000, requestedSat: 40_000, feeMsat: 10_000_000 }),
+      { action: 'income' },
+      { nodeWalletId: 10, worth: { currency: 'INR', minor: 300_000, fxRateToInr: 1 } }
+    );
+    expect(res.ok && res.draft).toMatchObject({
+      amountSats: 40_000,
+      feeSats: 10_000,
+      fiatCurrency: 'INR',
+      inrValueMinor: 300_000,
+      feeInrValueMinor: 75_000,
+      btcUsdRate: null
+    });
+  });
+});
+
 // --- against the mock node ---------------------------------------------------------
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -289,7 +327,13 @@ describe('review inbox', () => {
     expect(pending.every((p) => p.row.subType !== 'auto_liquidity')).toBe(true);
     expect(review.pendingCount()).toBe(8);
     // INR preview at the cached candle: 21 000 sats at ₹70L = ₹1,470
-    expect((await byNote('Thanks for the open-source work')).inrMinor).toBe(147_000);
+    const p = await byNote('Thanks for the open-source work');
+    expect(p.inrAt.global).toBe(147_000);
+    // No Indian candle is cached and CoinDCX is not mocked: the global price, said so.
+    expect(p.inrAt.india).toBe(147_000);
+    expect(p.indiaFellBack).toBe(true);
+    // Round sats: no dollar amount is looked for.
+    expect(p).toMatchObject({ value: 'global', valueReason: 'round-sats' });
   });
 
   test('a test-network node refuses to record unless allowed', async () => {
@@ -301,7 +345,7 @@ describe('review inbox', () => {
     const res = await review.recordPayment(
       p.row.key,
       { action: 'income' },
-      { allowTestnet: false, market: 'global' }
+      { allowTestnet: false, value: 'global' }
     );
     expect(res.ok).toBe(false);
     db.update(schema.settings)
@@ -315,7 +359,7 @@ describe('review inbox', () => {
     const t = await review.recordPayment(
       boot.row.key,
       { action: 'transfer', otherWalletId: created.wallets[2], senderFeeSats: 124 },
-      { allowTestnet: false, market: 'global' }
+      { allowTestnet: false, value: 'global' }
     );
     // The phone wallet has nothing, so the engine refuses the transfer out of it.
     expect(t.ok).toBe(false);
@@ -340,7 +384,7 @@ describe('review inbox', () => {
     const ok = await review.recordPayment(
       boot.row.key,
       { action: 'transfer', otherWalletId: created.wallets[2], senderFeeSats: 124 },
-      { allowTestnet: false, market: 'global' }
+      { allowTestnet: false, value: 'global' }
     );
     expect(ok.ok).toBe(true);
 
@@ -352,7 +396,7 @@ describe('review inbox', () => {
         await review.recordPayment(
           topUp.row.key,
           { action: 'income' },
-          { allowTestnet: false, market: 'global' }
+          { allowTestnet: false, value: 'global' }
         )
       ).ok
     ).toBe(true);
@@ -364,6 +408,31 @@ describe('review inbox', () => {
     expect(getPortfolio().walletBalancesSats[created.wallets[0]]).toBe(8_289 + 17_900);
   });
 
+  test('records at the dollar amount given; without that day’s rate it refuses', async () => {
+    const p = await byNote('Thanks for the open-source work');
+    const imported = () =>
+      getLedger().find((r) => r.source === review.IMPORT_SOURCE && r.txid === p?.row.paymentHash);
+    const value = { currency: 'USD', minor: 1_500 } as const;
+    const opts = { allowTestnet: false, value };
+    const refused = await review.recordPayment(p.row.key, { action: 'income' }, opts);
+    expect(refused).toMatchObject({ ok: false, error: expect.stringContaining('USD/INR') });
+    expect(imported()).toBeUndefined();
+
+    const date = new Date(p.row.completedAt * 1000).toISOString().slice(0, 10);
+    db.insert(schema.fxRates)
+      .values({ base: 'USD', date, rateToInr: 90, source: 'frankfurter', fetchedAt: NOW })
+      .run();
+    expect((await review.recordPayment(p.row.key, { action: 'income' }, opts)).ok).toBe(true);
+    expect(imported()).toMatchObject({
+      fiatCurrency: 'USD',
+      fiatAmountMinor: 1_500,
+      inrValueMinor: 135_000,
+      rateSource: 'manual'
+    });
+    db.delete(schema.transactions).where(eq(schema.transactions.id, imported()!.id)).run();
+    db.delete(schema.fxRates).where(eq(schema.fxRates.date, date)).run();
+  });
+
   test('recording twice is refused; the payment leaves the inbox', async () => {
     const p = await byNote('Thanks for the open-source work');
     expect(
@@ -371,7 +440,7 @@ describe('review inbox', () => {
         await review.recordPayment(
           p.row.key,
           { action: 'income' },
-          { allowTestnet: false, market: 'global' }
+          { allowTestnet: false, value: 'global' }
         )
       ).ok
     ).toBe(true);
@@ -379,7 +448,7 @@ describe('review inbox', () => {
     const again = await review.recordPayment(
       p.row.key,
       { action: 'income' },
-      { allowTestnet: false, market: 'global' }
+      { allowTestnet: false, value: 'global' }
     );
     expect(again.ok).toBe(false);
   });
@@ -426,7 +495,7 @@ describe('review inbox', () => {
     expect(review.setIgnored([zap.row.key], false)).toBe(1);
     const res = await review.recordAsSuggested(zap.row.key, 'donation', {
       allowTestnet: false,
-      market: 'global'
+      value: 'global'
     });
     expect(res.ok).toBe(true);
     const tx = getLedger().find((r) => r.id === (res as { id: number }).id)!;
