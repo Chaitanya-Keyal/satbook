@@ -16,9 +16,9 @@ import {
 } from '$lib/server/lightning/review';
 import { syncLightning } from '$lib/server/lightning/sync';
 import { npub } from '$lib/server/lightning/zap';
-import { getEntryMarket } from '$lib/server/settings';
-import type { IncomeKind, PriceMarket } from '$lib/types';
+import type { IncomeKind } from '$lib/types';
 import { istInputToUtcSec } from '$lib/utils/time';
+import { decodeValuation, toChoice } from '$lib/utils/valuation';
 import type { Actions, PageServerLoad } from './$types';
 
 const KINDS: IncomeKind[] = ['donation', 'grant', 'income'];
@@ -33,12 +33,7 @@ function zapView(r: {
     : null;
 }
 
-/** The market payments are valued at: `?market=` on the page, else the entry default. */
-function marketOf(v: unknown): PriceMarket {
-  return v === 'india' || v === 'global' ? v : getEntryMarket();
-}
-
-export const load: PageServerLoad = async ({ url }) => {
+export const load: PageServerLoad = async () => {
   const st = await lightningState();
   if (st.state === 'off') error(404, 'Lightning is not configured');
   if (st.state === 'invalid') redirect(303, '/lightning');
@@ -46,8 +41,7 @@ export const load: PageServerLoad = async ({ url }) => {
 
   const node = currentNode();
   const wallet = lightningWallet();
-  const market = marketOf(url.searchParams.get('market'));
-  const pending = await pendingPayments(market);
+  const pending = await pendingPayments();
   const wallets = db
     .select()
     .from(schema.wallets)
@@ -57,12 +51,11 @@ export const load: PageServerLoad = async ({ url }) => {
     .map((w) => ({ id: w.id, name: w.name, kind: w.kind, layer: w.layer }));
 
   return {
-    market,
     wallet,
     testnet: node != null && !node.mainnet,
     recordingAllowed: node == null || node.mainnet || dev,
     wallets,
-    pending: pending.map(({ row, suggestion, inrMinor, candidates }) => ({
+    pending: pending.map(({ row, suggestion, value, ...rest }) => ({
       key: row.key,
       direction: row.direction,
       subType: row.subType,
@@ -73,8 +66,8 @@ export const load: PageServerLoad = async ({ url }) => {
       memo: row.memo,
       description: row.description ?? row.payerNote,
       zap: zapView(row),
-      inrMinor,
-      candidates,
+      value: toChoice(value),
+      ...rest,
       ...suggestion
     })),
     ignored: ignoredPayments().map((r) => ({
@@ -92,6 +85,7 @@ const str = (f: FormData, k: string) => {
   const v = f.get(k);
   return typeof v === 'string' ? v : '';
 };
+const NO_AMOUNT = 'enter the amount that was paid';
 const intOrNull = (v: string) => (/^\d+$/.test(v) ? Number(v) : null);
 
 export const actions: Actions = {
@@ -113,10 +107,10 @@ export const actions: Actions = {
           ? 0
           : (intOrNull(str(f, 'senderFeeSats').replace(/[\s,]/g, '')) ?? -1)
     };
-    const res = await recordPayment(key, decision, {
-      allowTestnet: dev,
-      market: marketOf(f.get('market'))
-    });
+    // A transfer is not valued (only its fee, at the entry market's price).
+    const value = action === 'transfer' ? undefined : decodeValuation(str(f, 'value'));
+    if (value === null) return fail(400, { key, error: NO_AMOUNT });
+    const res = await recordPayment(key, decision, { allowTestnet: dev, value });
     if (!res.ok) return fail(400, { key, error: res.error });
     return { recorded: res.id };
   },
@@ -143,12 +137,14 @@ export const actions: Actions = {
 
   donations: async ({ request }) => {
     const f = await request.formData();
-    const market = marketOf(f.get('market'));
     const keys = f.getAll('key').filter((k) => typeof k === 'string');
     const errors: string[] = [];
     let recorded = 0;
     for (const key of keys as string[]) {
-      const res = await recordAsSuggested(key, 'donation', { allowTestnet: dev, market });
+      const value = decodeValuation(str(f, `value:${key}`));
+      const res = value
+        ? await recordAsSuggested(key, 'donation', { allowTestnet: dev, value })
+        : ({ ok: false, error: NO_AMOUNT } as const);
       if (res.ok) recorded++;
       else errors.push(res.error);
     }

@@ -1,4 +1,7 @@
 <script lang="ts" module>
+  import type { PriceMarket } from '$lib/types';
+  import type { SuggestionReason, ValueChoice } from '$lib/utils/valuation';
+
   export type Action = 'income' | 'transfer' | 'spend';
   export interface ReviewItem {
     key: string;
@@ -9,7 +12,11 @@
     memo: string | null;
     description: string | null;
     zap: { npub: string; verified: boolean; content: string | null } | null;
-    inrMinor: number | null;
+    inrAt: Record<PriceMarket, number | null>;
+    indiaFellBack: boolean;
+    usdInr: number | null;
+    value: ValueChoice;
+    valueReason: SuggestionReason;
     candidates: {
       id: number;
       type: string;
@@ -39,14 +46,15 @@
   import { paymentLabel, shortNpub } from '$lib/utils/lightning';
   import { formatInr, formatSats } from '$lib/utils/money';
   import { formatIstDateShort, formatIstFull } from '$lib/utils/time';
-  import type { PriceMarket } from '$lib/types';
+  import { encodeChoice, fromChoice } from '$lib/utils/valuation';
 
   let {
     p,
     wallets,
     allowed,
     error = null,
-    market,
+    value,
+    onvalue,
     // No default: the page binds into a map whose keys start out undefined.
     selected = $bindable()
   }: {
@@ -54,8 +62,9 @@
     wallets: { id: number; name: string; kind: string; layer: string }[];
     allowed: boolean;
     error?: string | null;
-    /** The market the INR value comes from (sent with the record form). */
-    market: PriceMarket;
+    /** What the payment is valued at; the page keeps it, for the bulk action. */
+    value: ValueChoice;
+    onvalue: (v: ValueChoice) => void;
     selected?: boolean | undefined;
   } = $props();
 
@@ -85,6 +94,20 @@
 
   const f = $derived(p.figures);
   const incoming = $derived(p.direction === 'in');
+  /** The INR value under the current choice; null when it cannot be told. */
+  const valued = $derived(fromChoice(value));
+  const valueInr = $derived.by(() => {
+    if (valued == null) return null;
+    if (typeof valued === 'string') return p.inrAt[valued];
+    if (valued.currency === 'INR') return valued.minor;
+    return p.usdInr == null ? null : Math.round(valued.minor * p.usdInr);
+  });
+  const changed = $derived(encodeChoice(value) !== encodeChoice(p.value));
+  const VALUE_LABEL: [ValueChoice['by'], string][] = [
+    ['india', 'Indian price'],
+    ['global', 'Global price'],
+    ['amount', 'Exact amount']
+  ];
   const ACTION_LABEL: Record<Action, string> = {
     income: 'Income',
     transfer: 'Transfer',
@@ -161,11 +184,6 @@
         {:else if !incoming && f.feeSats > 0}
           {formatSats(f.amountSats)} + {formatSats(f.feeSats)} fee
         {/if}
-        {#if p.inrMinor != null && action !== 'transfer'}
-          {#if f.feeSats > 0}·{/if} ≈ {formatInr(p.inrMinor)} at the time ({market === 'india'
-            ? 'Indian'
-            : 'global'} price)
-        {/if}
       </p>
 
       {#if p.manualReason}
@@ -173,7 +191,7 @@
       {:else}
         <form method="POST" action="?/record" use:enhance={submitting} class="mt-3 space-y-2.5">
           <input type="hidden" name="key" value={p.key} />
-          <input type="hidden" name="market" value={market} />
+          <input type="hidden" name="value" value={encodeChoice(value)} />
           <input type="hidden" name="action" value={action ?? ''} />
           <div
             class="inline-flex rounded-md border border-border p-0.5"
@@ -287,10 +305,88 @@
             <p class="text-[11px] text-muted">Paying with sats is a disposal, taxed like a sale.</p>
           {/if}
 
+          {#if action === 'income' || action === 'spend'}
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <div
+                  class="inline-flex rounded-md border border-border p-0.5"
+                  role="group"
+                  aria-label="value it at"
+                >
+                  {#each VALUE_LABEL as [by, label] (by)}
+                    <button
+                      type="button"
+                      aria-pressed={value.by === by}
+                      onclick={() => onvalue({ ...value, by })}
+                      class="rounded-[4px] px-2.5 py-0.5 text-[11px] transition-colors duration-100 {value.by ===
+                      by
+                        ? 'bg-surface-2 text-text'
+                        : 'text-muted hover:text-text'}"
+                    >
+                      {label}
+                    </button>
+                  {/each}
+                </div>
+                {#if value.by === 'amount'}
+                  <div class="flex items-center gap-1">
+                    <Select
+                      ariaLabel="currency"
+                      value={value.currency}
+                      options={[
+                        { value: 'USD', label: '$' },
+                        { value: 'INR', label: '₹' }
+                      ]}
+                      onchange={(v) => onvalue({ ...value, currency: v === 'INR' ? 'INR' : 'USD' })}
+                      triggerClass="rounded-md border border-border bg-bg py-1 pr-7 pl-2.5 text-[13px] transition-colors duration-100 hover:border-muted/60"
+                    />
+                    <input
+                      inputmode="decimal"
+                      autocomplete="off"
+                      value={value.amount}
+                      oninput={(e) => onvalue({ ...value, amount: e.currentTarget.value })}
+                      placeholder="0.00"
+                      aria-label="amount paid"
+                      class="w-24 rounded-md border border-border bg-bg px-2.5 py-1 num text-[13px] transition-colors duration-100 placeholder:text-muted/70 hover:border-muted/60"
+                    />
+                  </div>
+                {/if}
+                <span class="num text-[13px]" aria-live="polite">
+                  {valueInr == null ? '—' : formatInr(valueInr, { paise: 'nonzero' })}
+                </span>
+              </div>
+              <p class="mt-1 text-[11px] text-muted">
+                {#if value.by === 'amount'}
+                  {#if valued == null}
+                    Enter what was paid.
+                  {:else if !changed && p.valueReason === 'round-usd'}
+                    About ${value.amount} at the global price when it arrived, so it was probably paid
+                    in dollars.
+                  {:else}
+                    A fixed amount: no BTC price used.
+                  {/if}
+                  {#if value.currency === 'USD' && p.usdInr != null}
+                    <span class="num">$1 = ₹{p.usdInr.toFixed(2)}</span> that day.
+                  {/if}
+                {:else if valueInr == null}
+                  No price for that time yet. Try again later, or enter the exact amount.
+                {:else if value.by === 'india' && p.indiaFellBack}
+                  No Indian price for that time, so this is the global one.
+                {:else if !changed && p.valueReason === 'round-sats'}
+                  A round number of sats, so valued at the BTC price when it arrived.
+                {:else}
+                  The BTC price when it arrived.
+                {/if}
+              </p>
+            </div>
+          {/if}
+
           <div class="flex flex-wrap items-center gap-2">
             <button
               type="submit"
-              disabled={busy || !allowed || action == null}
+              disabled={busy ||
+                !allowed ||
+                action == null ||
+                (action !== 'transfer' && valued == null)}
               class="rounded-md bg-accent px-3 py-1 text-[11px] font-medium text-bg transition-opacity duration-100 hover:opacity-90 disabled:opacity-50"
             >
               {busy ? 'Recording…' : 'Record'}

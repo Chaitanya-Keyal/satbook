@@ -64,7 +64,9 @@ days only: weekend and holiday dates resolve to the previous business day.
 **Valuing entries.** When an entry's INR value comes from the market price
 rather than a known amount (the entry form's live or backdated rate, a
 Lightning payment recorded from review), it uses the entry market: Indian
-exchanges by default (Settings), switchable per entry and on the review page.
+exchanges by default (Settings), switchable per entry and per reviewed payment.
+A payment under review that was worth a round dollar amount is suggested at that
+amount instead (`utils/valuation.ts`), which needs no BTC price.
 Indian rates come from CoinDCX (the live price within the hour, else its 1h
 candle open at that time, else its daily close); where CoinDCX has nothing,
 the global rate is used and the saved rate source says so (`coindcx-1h` vs

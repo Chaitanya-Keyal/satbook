@@ -5,6 +5,7 @@
 
 import type { IncomeKind } from '../../types';
 import { mulDivRound, SATS_PER_BTC } from '../../utils/money';
+import type { PaidAmount } from '../../utils/valuation';
 import type { lightningPayments } from '../db/schema';
 import { npub } from './zap';
 
@@ -133,17 +134,22 @@ export function suggest(p: StoredPayment): Suggestion {
   };
 }
 
-const inrMinor = (rate: number, sats: number) =>
+export const inrMinor = (rate: number, sats: number) =>
   mulDivRound(Math.round(rate * 100), sats, SATS_PER_BTC);
 
 /**
- * The ledger draft for `decision`. `rate` is INR per BTC at the payment's time.
- * Returns an error instead of a draft the ledger would reject anyway.
+ * What the sats were worth: a market price (INR per BTC at the payment's
+ * time), or the fiat amount the payer named, with its INR rate for that day.
+ */
+export type Worth = { rate: number; source: string } | (PaidAmount & { fxRateToInr: number });
+
+/**
+ * The ledger draft for `decision`, valued at `ctx.worth`. Returns an error instead of a draft the ledger would reject anyway.
  */
 export function draftFor(
   p: StoredPayment,
   decision: Decision,
-  ctx: { nodeWalletId: number; rate: number; rateSource: string }
+  ctx: { nodeWalletId: number; worth: Worth }
 ): { ok: true; draft: Record<string, unknown> } | { ok: false; error: string } {
   const s = suggest(p);
   if (!s.actions.includes(decision.action))
@@ -156,18 +162,35 @@ export function draftFor(
     p.direction === 'out' && p.subType === 'splice_out'
       ? { txid: p.txId, refKind: p.txId ? 'onchain' : null }
       : { txid: p.paymentHash, refKind: p.paymentHash ? 'lightning' : null };
+  const w = ctx.worth;
+  // INR per BTC: the market's, or the one the named amount implies.
+  const rate =
+    'rate' in w ? w.rate : (Math.round(w.minor * w.fxRateToInr) * 1e6) / s.figures.amountSats;
   const valued = (sats: number) => {
-    const inr = inrMinor(ctx.rate, sats);
+    if ('rate' in w) {
+      const inr = inrMinor(w.rate, sats);
+      return {
+        fiatCurrency: 'INR',
+        fiatAmountMinor: inr,
+        fxRateToInr: 1,
+        inrValueMinor: inr,
+        enteredRate: w.rate,
+        rateSource: w.source
+      };
+    }
+    // As the entry form saves a typed amount: the rate is the one it implies.
+    const enteredRate = (w.minor * 1e6) / sats;
     return {
-      fiatCurrency: 'INR',
-      fiatAmountMinor: inr,
-      fxRateToInr: 1,
-      inrValueMinor: inr,
-      enteredRate: ctx.rate,
-      rateSource: ctx.rateSource
+      fiatCurrency: w.currency,
+      fiatAmountMinor: w.minor,
+      fxRateToInr: w.fxRateToInr,
+      inrValueMinor: Math.round(w.minor * w.fxRateToInr),
+      btcUsdRate: w.currency === 'USD' ? enteredRate : null,
+      enteredRate,
+      rateSource: 'manual'
     };
   };
-  const feeInr = (sats: number) => (sats > 0 ? inrMinor(ctx.rate, sats) : null);
+  const feeInr = (sats: number) => (sats > 0 ? inrMinor(rate, sats) : null);
 
   if (decision.action === 'transfer') {
     const other = decision.otherWalletId;

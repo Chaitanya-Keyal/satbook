@@ -220,8 +220,9 @@ before it. The amounts always come from the node; you only say what each
 payment was.
 
 - **Income** — a donation, a grant, or pay.
-  - **Amount:** what the payer sent (the invoice amount). It is valued in INR at
-    the BTC price at the payment's time.
+  - **Amount:** what the payer sent (the invoice amount).
+  - **Value:** suggested from the amount, and changeable on the payment before
+    you record it (see below).
   - **Fee:** if the payment set off a liquidity purchase, the fee the node kept
     goes in as a _fee taken on arrival_: consumed untaxed, so the wallet ends up
     with what the node has.
@@ -243,6 +244,23 @@ Recorded rows carry the source `import:phoenixd` and the payment's import key,
 so the same payment can never be recorded twice. Deleting the row puts the
 payment back up for review. A test-network node's payments are never recorded,
 except on a development server.
+
+### What a payment is valued at
+
+The INR value of income or a spend can come from the Indian or the global BTC
+price when the payment happened, or from an exact amount in dollars or rupees.
+Switch between them on the payment before recording it. People pay either a
+round number of sats or a round number of dollars, so for a payment received
+the suggestion is:
+
+- **Round sats** (whole hundreds): the entry market's price, Indian unless
+  changed in Settings.
+- **Round dollars:** if the sats were worth about a round dollar amount at the
+  global price ($5, $20, $100…, within 1.5%), that amount, converted at the ECB
+  rate for the day. No BTC price is involved.
+- **Neither:** the entry market's price.
+
+Recording several as donations at once uses the value shown on each.
 
 ## Limitations
 

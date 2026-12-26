@@ -6,6 +6,7 @@
   import { formatAmount } from '$lib/utils/display';
   import { paymentLabel } from '$lib/utils/lightning';
   import { formatIstDateShort } from '$lib/utils/time';
+  import { encodeChoice, type ValueChoice } from '$lib/utils/valuation';
   import type { ActionData, PageData } from './$types';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -16,6 +17,8 @@
     data.pending.filter((p) => p.direction === 'in' && p.actions.includes('income'))
   );
   let showIgnored = $state(false);
+  // Valuations changed on a card, by payment; the bulk action records them too.
+  let values = $state<Record<string, ValueChoice>>({});
 
   const errorFor = (key: string) =>
     form && 'key' in form && form.key === key && 'error' in form ? (form.error as string) : null;
@@ -36,8 +39,9 @@
 <p class="mt-2 max-w-2xl text-xs leading-relaxed text-muted">
   Payments the node received or sent that are not in the ledger yet. Record each one as what it was:
   income (a donation, grant or pay), a transfer between your own wallets, or a spend. The amounts
-  come from the node; INR values from the BTC price at the payment's time. Oldest first: work down
-  the list, so every payment out finds the sats that came in before it.
+  come from the node. A payment of round dollars is valued at those dollars, anything else at the
+  BTC price when it arrived; change either on the payment. Oldest first: work down the list, so
+  every payment out finds the sats that came in before it.
 </p>
 
 {#if !data.wallet}
@@ -75,24 +79,6 @@
 {#if data.pending.length === 0}
   <p class="mt-6 num text-xs text-muted">— Nothing to review —</p>
 {:else}
-  <div class="mt-4 flex flex-wrap items-center gap-2 text-xs text-muted">
-    <span>Value incoming payments at</span>
-    <div class="flex rounded-md border border-border p-0.5" role="group" aria-label="rate market">
-      {#each [['india', 'Indian exchanges'], ['global', 'Global']] as const as [value, label] (value)}
-        <a
-          href="?market={value}"
-          data-sveltekit-noscroll
-          class="rounded-[4px] px-2 py-0.5 transition-colors duration-100 {data.market === value
-            ? 'bg-surface-2 text-text'
-            : 'text-muted hover:text-text'}"
-          aria-current={data.market === value ? 'true' : undefined}
-        >
-          {label}
-        </a>
-      {/each}
-    </div>
-    <span>prices when they arrived</span>
-  </div>
   {#if selectable.length > 1}
     <form
       method="POST"
@@ -115,9 +101,9 @@
         />
         Select all incoming
       </label>
-      <input type="hidden" name="market" value={data.market} />
-      {#each selectedKeys as key (key)}
-        <input type="hidden" name="key" value={key} />
+      {#each data.pending.filter((p) => selected[p.key]) as p (p.key)}
+        <input type="hidden" name="key" value={p.key} />
+        <input type="hidden" name="value:{p.key}" value={encodeChoice(values[p.key] ?? p.value)} />
       {/each}
       <button
         type="submit"
@@ -145,7 +131,8 @@
         wallets={data.wallets}
         allowed={data.recordingAllowed && data.wallet != null}
         error={errorFor(p.key)}
-        market={data.market}
+        value={values[p.key] ?? p.value}
+        onvalue={(v) => (values[p.key] = v)}
         bind:selected={selected[p.key]}
       />
     {/each}
